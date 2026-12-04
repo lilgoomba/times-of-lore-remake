@@ -252,9 +252,46 @@ pub const WORLD_TILES: usize = 2048;
 /// Map-header entry holding the 256-byte tile attribute table.
 pub const TILE_ATTR_ENTRY: usize = 13;
 /// Attribute bit 0: the tile blocks movement (trees, water, walls, roofs).
-/// Checked against the rendered world; the other values (2, 4, 5 on nine
-/// tiles) are not understood yet.
+/// The game dispatches on the whole value, see [`Attr`]; for the values
+/// in the outdoor table, bit 0 alone is the "blocked" test.
 pub const ATTR_SOLID: u8 = 0x01;
+
+/// Tile attribute values, as `AM-GAME` (`$7694`) dispatches on them when
+/// the player moves onto three tiles that all have the same value (bit 3
+/// is ignored).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attr {
+    /// 0 (and 8): open ground, floor.
+    Open,
+    /// 1, 6, 7: blocked (trees, water, walls, furniture).
+    Blocked,
+    /// 2: a door or entrance; outdoors it enters the building whose
+    /// placement contains the tile (`$76E4`).
+    Door,
+    /// 3: stairs; inside, the floor number goes up by one (`$796C`).
+    StairsUp,
+    /// 4: stairs; inside, the floor number goes down by one (`$7A2A`).
+    StairsDown,
+    /// 5: sets a short timer used when leaving a building (`$7AA0`).
+    Exit,
+}
+
+impl Attr {
+    pub fn from_value(v: u8) -> Attr {
+        match v & 0x07 {
+            0 => Attr::Open,
+            2 => Attr::Door,
+            3 => Attr::StairsUp,
+            4 => Attr::StairsDown,
+            5 => Attr::Exit,
+            _ => Attr::Blocked,
+        }
+    }
+}
+
+/// Map-header entry whose first 64 bytes replace attributes 64-127 while
+/// the second tile bank is swapped in (inside buildings and dungeons).
+pub const TILE_ATTR_ALT_ENTRY: usize = 14;
 /// Height in tiles of the playable outdoor land: the top six rows of the
 /// 8x8 top grid. Below it (and in a few areas at the sides) the tree points
 /// at unused, noisy data.
@@ -270,6 +307,22 @@ pub fn tile_attributes(data: &[u8]) -> Result<[u8; 256], String> {
         .ok_or("tile attribute table exceeds ALLDATA.CRN")?;
     let mut out = [0u8; 256];
     for (d, s) in out.iter_mut().zip(t) {
+        *d = s & 0x0F;
+    }
+    Ok(out)
+}
+
+/// The attribute table used inside buildings: the game swaps tiles 64-127
+/// of bank A with the 64 tiles of bank B when the player enters (`$9352`),
+/// and attributes 64-127 with the first 64 bytes of header entry 14.
+pub fn interior_tile_attributes(data: &[u8]) -> Result<[u8; 256], String> {
+    let mut out = tile_attributes(data)?;
+    let hdr = map_header_offsets(data)?;
+    let o = MAP_HEADER + hdr[TILE_ATTR_ALT_ENTRY];
+    let t = data
+        .get(o..o + 64)
+        .ok_or("alternate attribute table exceeds ALLDATA.CRN")?;
+    for (d, s) in out[64..128].iter_mut().zip(t) {
         *d = s & 0x0F;
     }
     Ok(out)
@@ -370,9 +423,30 @@ mod tests {
         assert_eq!(a[9], 1);
         assert_eq!(a[9] & ATTR_SOLID, ATTR_SOLID);
         assert_eq!(a[8], 0);
+        entries[TILE_ATTR_ALT_ENTRY] = 0x140;
+        put_header(&mut d, &entries);
+        d[MAP_HEADER + 0x140 + 1] = 0x06;
+        d[MAP_HEADER + 0x40 + 65] = 0x01;
+        d[MAP_HEADER + 0x40 + 200] = 0x02;
+        let i = interior_tile_attributes(&d).unwrap();
+        assert_eq!((i[65], i[64], i[200], i[9]), (6, 0, 2, 1));
         entries[TILE_ATTR_ENTRY] = 0x10_0000;
         put_header(&mut d, &entries);
         assert!(tile_attributes(&d).is_err());
+    }
+
+    #[test]
+    fn attribute_values() {
+        assert_eq!(Attr::from_value(0), Attr::Open);
+        assert_eq!(Attr::from_value(8), Attr::Open);
+        assert_eq!(Attr::from_value(1), Attr::Blocked);
+        assert_eq!(Attr::from_value(2), Attr::Door);
+        assert_eq!(Attr::from_value(0x0A), Attr::Door);
+        assert_eq!(Attr::from_value(3), Attr::StairsUp);
+        assert_eq!(Attr::from_value(4), Attr::StairsDown);
+        assert_eq!(Attr::from_value(5), Attr::Exit);
+        assert_eq!(Attr::from_value(6), Attr::Blocked);
+        assert_eq!(Attr::from_value(7), Attr::Blocked);
     }
 
     #[test]

@@ -59,3 +59,20 @@ fn player_sprites_have_20_cells() {
         assert_eq!(sprite_cell_count(&d), 20);
     }
 }
+
+#[test]
+fn building_placements_from_am_game() {
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress AM-GAME");
+    let p = tol_amiga::program::Placements::from_program(&prog).unwrap();
+    assert_eq!(p.list.len(), 44, "{:?}", p.list);
+    assert!(p.list.iter().all(|q| q.piece < 13));
+    // Pieces 0 and 7 have a key, most have none.
+    assert!(p.lock_item.iter().filter(|l| l.is_none()).count() >= 10);
+    assert!(p.entry_layer.iter().all(|&l| (1..=2).contains(&l)));
+    // Every placement covers the filler pattern of the world map.
+    let d = alldata(&src);
+    let q = p.list[0];
+    let t = world_tile_index(&d, q.x, q.y).unwrap();
+    assert_eq!(t, world_tile_index(&d, q.x + 4, q.y + 4).unwrap());
+}
