@@ -6,6 +6,8 @@
 //!   data file on the disk
 //! - [`graphics`]: pictures (word-interleaved 4-plane screens) and 32x32
 //!   sprite cells (4 colour planes + mask)
+//! - [`maps`]: top-down map graphics and data in `ALLDATA.CRN`: 8x8 map
+//!   tiles, map pieces, the outdoor world tree and the 8x8 font
 //! - [`source`]: opens either an ADF or a folder of extracted / WHDLoad
 //!   files and finds the game files by name
 //!
@@ -15,6 +17,7 @@ pub mod adf;
 pub mod assets;
 pub mod bytekiller;
 pub mod graphics;
+pub mod maps;
 pub mod source;
 
 #[cfg(test)]

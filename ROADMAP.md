@@ -19,15 +19,22 @@ against the originals running in emulators.
   - ByteKiller decompressor (all compressed Amiga data files)
   - Pictures (320x200, word-interleaved 4 planes, palettes), 32x32
     sprite cells (mask + 4 colour planes), 16x16 wall tiles (`ZDATA.PRG`)
-  - `tolview --amiga` browser for these graphics
+  - Top-down maps: 8x8 map tiles, map pieces, outdoor world, 8x8 font
+  - `tolview --amiga` browser for these graphics (pages: files,
+    pictures, sprites, wall tiles, maps + font)
   - See [docs/amiga-notes.md](docs/amiga-notes.md)
 
 - [ ] **1. Asset extraction**
   - NES: which sheet the game loads for each area, and when; NES sprite
     graphics and animation frames; palettes per area
-  - Amiga: find the top-down map tiles; decode the rest of `ALLDATA.CRN`
-    (from `0x1CA80`); confirm the ZDATA tile planes and palettes
-  - Build a mapping from NES metatiles (16x16) to Amiga art
+  - [x] Amiga: top-down map tiles found: 8x8 tiles (4 planes) in two
+    banks in `ALLDATA.CRN` (`0x16A80`, `0x1CA80`), plus the map pieces
+    (buildings / dungeons) and the outdoor world (2048x2048 tiles,
+    5-level tree), and the 8x8 font
+  - Amiga: confirm the ZDATA tile planes and palettes; work out the map
+    piece layers
+  - Build a mapping from NES metatiles (16x16) to Amiga 8x8 tiles
+    (2x2 Amiga tiles per NES metatile)
 
 - [ ] **2. Map and data decoding (NES)**
   - Overworld map storage (bank 2 looks like map data) and compression

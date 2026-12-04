@@ -93,7 +93,7 @@ tolview --amiga [DISK.adf | FOLDER] [options]
     --rom <path>          Your Times of Lore (NES) ROM, or a folder holding it
     --amiga [path]        Browse the Amiga graphics: your ADF disk image or a
                           folder with the Amiga files (e.g. WHDLoad data folder)
-    --page <p>            Amiga mode: files, pictures, sprites or tiles
+    --page <p>            Amiga mode: files, pictures, sprites, tiles or maps
     --picture <n>         Amiga mode: picture to show, 1-based
     --mask-off            Amiga mode: draw sprite masks as black
     --info                Print header, hashes and sheet list, then exit
@@ -138,8 +138,8 @@ ls build/*.AppImage
 Without a path after `--amiga`, `tolview` looks for a `.adf` file or a
 folder containing `AMERICAN.GRA` in `$TOL_AMIGA`,
 `~/.local/share/times-of-lore-remake/amiga/`, the program folder and the
-current folder. Keys: Tab or 1-4 switches pages (files, pictures, sprites,
-wall tiles), Left/Right changes picture, Up/Down scrolls sprite and tile
+current folder. Keys: Tab or 1-5 switches pages (files, pictures, sprites,
+wall tiles, maps + font), Left/Right changes picture, Up/Down scrolls sprite and tile
 sheets, M toggles sprite masks, S saves a PNG.
 
 The analysed ADF: CRC32 `4A34DD3A`, SHA-1

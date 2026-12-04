@@ -33,8 +33,9 @@ OPTIONS:
     --amiga [path]        Browse the Amiga graphics instead: your Amiga disk
                           image (.adf) or a folder with the Amiga files
                           (e.g. the data folder of a WHDLoad install)
-    --page <p>            Amiga mode: files, pictures, sprites or tiles
-    --picture <n>         Amiga mode: picture to show, 1-based
+    --page <p>            Amiga mode: files, pictures, sprites, tiles or maps
+    --picture <n>         Amiga mode: picture to show, 1-based (with
+                          --page maps: the map / tile sheet / font item)
     --mask-off            Amiga mode: draw sprite masks as black
     --info                Print header, hashes and sheet list, then exit
     --screenshot <file>   Render the view to a PNG and exit (no window)
@@ -101,9 +102,10 @@ fn parse_args() -> Result<Option<Args>, String> {
                     "pictures" => amiga_view::Page::Pictures,
                     "sprites" => amiga_view::Page::Sprites,
                     "tiles" => amiga_view::Page::Tiles,
+                    "maps" => amiga_view::Page::Maps,
                     o => {
                         return Err(format!(
-                            "--page must be files, pictures, sprites or tiles, not {o}"
+                            "--page must be files, pictures, sprites, tiles or maps, not {o}"
                         ))
                     }
                 });
@@ -455,7 +457,11 @@ fn load_amiga(args: &Args, explicit: Option<&std::path::Path>) -> amiga_view::Am
     }
     if let Some(n) = args.picture {
         if n >= 1 {
-            v.picture = n - 1;
+            if args.page == Some(amiga_view::Page::Maps) {
+                v.map_item = n - 1;
+            } else {
+                v.picture = n - 1;
+            }
         }
     }
     if args.mask_off {
@@ -544,6 +550,7 @@ fn run_amiga_window(mut v: amiga_view::AmigaView) -> Result<(), String> {
                         Keycode::Num2 => v.select_page(amiga_view::Page::Pictures),
                         Keycode::Num3 => v.select_page(amiga_view::Page::Sprites),
                         Keycode::Num4 => v.select_page(amiga_view::Page::Tiles),
+                        Keycode::Num5 => v.select_page(amiga_view::Page::Maps),
                         Keycode::Right | Keycode::PageDown | Keycode::N | Keycode::Down => {
                             v.next_item(1)
                         }

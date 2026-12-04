@@ -177,19 +177,77 @@ colours). Three layouts were found:
   player characters in several directions/frames.
 - `ALLDATA.CRN` `0x00000`-`0x14A00`: 132 cells (NPCs, small monsters,
   items).
-- `ALLDATA.CRN` `0x14A00`-`0x18B00`: 26 more cells in the same format;
-  the first ~8 are large monster portraits (dragon-like heads), the rest
-  are not identified yet.
-- `ALLDATA.CRN` `0x18B00`-`0x1CA80`: zeros.
-- `ALLDATA.CRN` `0x1CA80`-`0x1D280` (2,048 bytes): looks like tile data
-  (16x16 tiles?), possibly a font or symbols; not decoded.
-- `ALLDATA.CRN` `0x20A80`-`0x264F0` (23,152 bytes): small byte values in
-  runs, looks like index/map/animation tables; not decoded.
-- `AM-GAME` loads `ALLDATA.CRN` (code `$A88`, size argument `$13880`) and
-  then sets two pointers into it (variables `$BCB4` / `$BCB8`) to offsets
-  around `0x16624`-`0x16707`, depending on a byte at `$84`. The code at
-  `$1486` copies 72 bytes from `$BCB4` into a table. What these tables
-  mean is not known yet.
+- `ALLDATA.CRN` `0x14A00`-`0x16080`: 9 cells in the same 32x32 format:
+  cell 0 is a stone/ground texture, cells 1-8 are large monster
+  portraits (each portrait also has a round "window" mask in the first
+  two words of every row).
+- `ALLDATA.CRN` `0x16080`-`0x16848`: more 32x32-cell-sized blocks that are
+  not sprites: small symbols and, at `0x16486` ff., tables that `AM-GAME`
+  reads as bytes (the code at `$9172` compares 29 entries against the
+  player's position, so they look like location/hotspot tables). Not
+  fully decoded.
+- `ALLDATA.CRN` `0x16848`: **8x8 font**, 8 bytes per glyph, 1 bit per
+  pixel. Order: the glyph before `a`, `a`-`z`, `A`-`Z`, `0`-`9`, then
+  punctuation (`? ! ' , " - . =` ...). So glyph n has character code
+  `0x60 + n`.
+
+### Top-down maps in ALLDATA.CRN
+
+This is the part that was missing before: the Amiga **top-down map
+tiles and map data**. All offsets are in decompressed `ALLDATA.CRN`; they
+come from the memory layout that `AM-GAME` builds at start-up (code
+`$4F0`-`$5B0`, which hands out pieces of one big allocation).
+
+| Offset | Size | Content |
+| --- | ---: | --- |
+| `0x16850` | 560 | before the font / small graphics, not decoded |
+| `0x16A80` | 8,192 | **8x8 map tile bank A**: 256 tiles (outdoor terrain, building interiors) |
+| `0x1CA80` | 2,048 | **8x8 map tile bank B**: 64 tiles (grey stone dungeons) |
+| `0x20A80` | 64 | outdoor world, top level: 8x8 grid |
+| `0x20AC0` | 1,024 | outdoor world, level 2 (64 groups of 4x4) |
+| `0x20EC0` | 4,096 | outdoor world, level 3 |
+| `0x21EC0` | 4,096 | outdoor world, level 4 |
+| `0x22EC0` | 4,096 | outdoor world, level 5: one 8x8 tile index per tile |
+| `0x23EC0` | 64 | map header: 16 big-endian long offsets (relative to `0x23EC0`) |
+| header entries 0-12 | | 13 **map pieces** (buildings / dungeons) |
+| header entry 15 | | table of **4x4-tile blocks** (16 tile indices each) used by the pieces |
+
+**8x8 map tiles.** 32 bytes per tile: 8 rows of 4 bytes, one byte per
+plane (planes 0-3, bit 7 = leftmost pixel). Bank A holds grass, forest,
+water, coast, mountains, paths, town walls, wooden floors, furniture and
+so on; bank B holds grey stone walls, floors, doors and stairs. The map
+drawing loop (`AM-GAME` `$6E3E`) reads 4 bytes per tile row and writes
+them into the interleaved screen with `movep`. At runtime the game also
+makes copies of the tiles shifted by 4 pixels (`$95C`) for smooth
+scrolling. A routine at `$936E` swaps 3 chunks of 2,048 bytes between the
+two banks (plus 64 bytes of the tile attribute table) when a flag is
+toggled.
+
+**Map pieces.** A piece starts with 3 bytes: width and height in 4x4
+blocks, and the number of layers (2 or 3). Then come the layers, each
+`width * height` bytes of block indices. Sizes: 12x12, 16x12, 12x8 (4
+pieces), 8x8 (2), 8x4 (3), 4x8 and 4x4 (2). A block is 16 tile indices
+(4x4 tiles of 8x8 pixels), so one block is 32x32 pixels and a piece is up
+to 512x384 pixels. Layer 0 looks like the normal interior; the other
+layers of several pieces are the same layout drawn with the grey stone
+tiles (dungeon style) or contain other data. Which layer is used when is
+not known yet.
+
+**Outdoor world.** A 5-level tree, looked up by `AM-GAME` at `$7604`:
+the top level is the 8x8 grid at `0x20A80`; each entry selects a 4x4
+group in the next level, and so on down to level 5, which gives the 8x8
+tile index. So the world is 8 * 4^4 = **2048 x 2048 tiles of 8x8
+pixels** (16,384 x 16,384 pixels). The position is kept as digits: x has
+four base-4 digits plus a top digit 0-7 (`$7F74`-`$7F7C`), and y the same
+(`$7F80`-`$7F88`, stored pre-multiplied by 4). The top grid uses entry
+`0x3F` for unused areas; those areas show as a noisy pattern in the
+rendered overview. The playable part (coast, forests, rivers, desert,
+mountains, towns, roads) renders cleanly.
+
+**Tile attributes.** Header entry 13 (`0x23F00`) points to a 256-byte
+table with mostly 0/1 values, read by `$7688` as `(a3, tile) & 0x0F`:
+probably passability or tile type. Header entry 14 (`0x24000`) is another
+256-byte table, not decoded.
 
 ### ZDATA.PRG: 16x16 wall tiles
 
@@ -217,20 +275,28 @@ What is known about how the two versions relate:
 | --- | --- | --- |
 | Screen | 256x240 | 320x200 (play area inside the `TOL.PIC` frame) |
 | Colours | 4 per palette (2bpp) | 16 (4 planes) |
-| Map tiles | 16x16 metatiles = 4 NES 8x8 tiles in column order (TL, BL, TR, BR); see [rom-notes.md](rom-notes.md) | The top-down map tile size on the Amiga is **not identified yet**. The 16x16 tiles in `ZDATA.PRG` are wall pieces for the 3D view, not top-down map tiles |
+| Top-down map tiles | 16x16 metatiles = 4 NES 8x8 tiles in column order (TL, BL, TR, BR); see [rom-notes.md](rom-notes.md) | **8x8 tiles** (32 bytes, 4 planes), in two banks in `ALLDATA.CRN` |
+| Map building blocks | one metatile | 4x4 Amiga tiles = 32x32 pixels (the blocks used by the map pieces) |
+| Outdoor world | NES world map | 2048x2048 Amiga tiles (5-level tree) |
 | Characters | 8x16 / 16x16 NES sprites | 32x32 sprite cells (4 colour planes + mask) |
 
-So the Amiga art is larger and more detailed per object: a 32x32 Amiga
-character cell covers the area of four NES 16x16 metatiles. For the
-remake this means:
+So the Amiga top-down tiles are **half** the size of an NES metatile in
+each direction: one NES 16x16 metatile covers 2x2 Amiga 8x8 tiles. An
+Amiga 32x32 character cell covers the area of four NES 16x16 metatiles.
 
-- The NES map data (tile indices) stays the source of the world; each NES
-  metatile needs an Amiga replacement image. If the Amiga top-down tiles
-  turn out to be 16x16 as well, the mapping is per metatile; if they are
-  32x32, one Amiga tile would cover 2x2 NES metatiles. This needs to be
-  checked once the Amiga map/tile data is found.
-- Candidate places for Amiga top-down tiles: the undecoded parts of
-  `ALLDATA.CRN` (after `0x1CA80`) and `ZDATA.PRG` sections 0 and 4-7.
+For the remake this means:
+
+- The NES map data and logic stay the source of the world. For drawing
+  with Amiga art, each NES metatile needs a matching group of 2x2 Amiga
+  8x8 tiles (or one Amiga 4x4-tile block, which has the same 32-pixel
+  size as an NES metatile on screen if the NES is drawn at 2x).
+- The NES and Amiga maps are **not** the same data in a different
+  format as far as we know: the Amiga has its own outdoor world tree and
+  its own building/dungeon pieces. A tile-by-tile mapping between the two
+  versions (which Amiga tile replaces which NES metatile) has not been
+  made yet.
+- The 16x16 tiles in `ZDATA.PRG` are wall pieces for the first-person
+  view, not top-down map tiles.
 
 ## The `tol-amiga` crate
 
@@ -245,12 +311,16 @@ remake this means:
   folder) and finds files by name, case-insensitively; `locate` searches
   `$TOL_AMIGA`, `~/.local/share/times-of-lore-remake/amiga/`, the program
   folder and the current folder.
+- `maps`: 8x8 top-down map tiles (both banks), 8x8 font, map pieces and
+  their layers, 4x4-tile blocks, and the outdoor world tree.
 - `assets`: decodes the known graphics into a list of pictures, sprite
-  cells and wall tiles, plus a per-file compression report.
+  cells, wall tiles, map tiles, rendered map pieces, an outdoor world
+  overview and font glyphs, plus a per-file compression report.
 
 `tolview --amiga [DISK.adf | FOLDER]` browses these graphics (pages:
-files, pictures, sprites, wall tiles; `--page`, `--picture`,
-`--mask-off`, `--info`, `--screenshot`).
+files, pictures, sprites, wall tiles, maps + font; `--page`, `--picture`
+(also selects the item on the maps page), `--mask-off`, `--info`,
+`--screenshot`).
 
 Unit tests use only synthetic data: a ByteKiller encoder output made
 from random/text data, and an OFS image built in the test (including a
@@ -258,12 +328,15 @@ damaged entry and a file with extension blocks).
 
 ## Open questions / next steps
 
-1. Find the Amiga **top-down map tiles** and the map data to pair Amiga
-   art with NES metatiles.
-2. Decode `ALLDATA.CRN` from `0x1CA80` on (tiles? font? tables?) and the
-   rest of the 26 extra 32x32 cells.
-3. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for
+1. Build a mapping from NES metatiles to Amiga 8x8 tile groups (2x2),
+   comparing the NES maps with the Amiga outdoor world and map pieces.
+2. Work out what the layers 1 and 2 of the map pieces are (stone-style
+   version of the same map? objects?), and the meaning of the two
+   256-byte tables at header entries 13 and 14 (tile attributes?).
+3. Decode the tables at `ALLDATA.CRN` `0x16080`-`0x16848` (location /
+   hotspot tables?) and the rest of the extra 32x32 cells.
+4. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for
    each ZDATA section.
-4. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
+5. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
    palette is used for now).
-5. Music (`M_TUNE*`) and samples (`g14a6`) formats.
+6. Music (`M_TUNE*`) and samples (`g14a6`) formats.

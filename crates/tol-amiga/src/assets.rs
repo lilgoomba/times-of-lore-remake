@@ -6,6 +6,10 @@ use crate::graphics::{
     zdata_sections, IndexedImage, Rgb, ALLDATA_EXTRA_CELLS_END, ALLDATA_SPRITE_BYTES,
     PICTURE_HEADER,
 };
+use crate::maps::{
+    decode_font, map_pieces, render_piece_layer, world_tile_index, MapTiles, TileBank,
+    FONT_FIRST_CODE, WORLD_TILES,
+};
 use crate::source::AmigaSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +20,13 @@ pub enum AssetKind {
     SpriteCell,
     /// One 16x16 wall tile (ZDATA.PRG).
     Tile16,
+    /// One 8x8 top-down map tile (ALLDATA.CRN).
+    MapTile8,
+    /// A rendered map: a layer of a building/dungeon piece, or the
+    /// outdoor world (downsampled).
+    Map,
+    /// One 8x8 font glyph.
+    Font,
 }
 
 #[derive(Debug, Clone)]
@@ -166,5 +177,111 @@ pub fn load_assets(src: &AmigaSource) -> AmigaAssets {
             }
         }
     }
+    // Top-down map tiles, map pieces, outdoor world and font.
+    if let Ok(raw) = src.read("ALLDATA.CRN") {
+        if let Ok(d) = decompress(raw) {
+            if let Ok(tiles) = MapTiles::load(&d) {
+                for (bank, list, label) in [
+                    (0, &tiles.a, "8x8 map tiles, bank A (outdoor + interiors)"),
+                    (1, &tiles.b, "8x8 map tiles, bank B (stone dungeons)"),
+                ] {
+                    for (i, img) in list.iter().enumerate() {
+                        assets.push(Asset {
+                            name: format!(
+                                "map tile bank {} {i:#04x}",
+                                if bank == 0 { "A" } else { "B" }
+                            ),
+                            kind: AssetKind::MapTile8,
+                            group: label.into(),
+                            image: img.clone(),
+                            palette: pal.clone(),
+                        });
+                    }
+                }
+                if let Ok(pieces) = map_pieces(&d) {
+                    for p in &pieces {
+                        for l in 0..p.layers.len() {
+                            // Layer 0 is drawn with bank A. The other
+                            // layers are shown with both banks, because
+                            // some of them use the grey stone tiles of
+                            // bank B.
+                            let banks: &[(TileBank, &str)] = if l == 0 {
+                                &[(TileBank::A, "A")]
+                            } else {
+                                &[(TileBank::A, "A"), (TileBank::B, "B")]
+                            };
+                            for &(bank, bn) in banks {
+                                if let Ok(img) = render_piece_layer(&d, &tiles, p, l, bank) {
+                                    assets.push(Asset {
+                                        name: format!(
+                                            "map piece {} layer {l} ({}x{} blocks, tile bank {bn})",
+                                            p.index, p.width, p.height
+                                        ),
+                                        kind: AssetKind::Map,
+                                        group: "map pieces (buildings / dungeons)".into(),
+                                        image: img,
+                                        palette: pal.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(img) = world_overview(&d, &tiles, 8) {
+                    assets.push(Asset {
+                        name: "outdoor world (2048x2048 tiles, 1 px per 8x8-tile block)".into(),
+                        kind: AssetKind::Map,
+                        group: "outdoor world".into(),
+                        image: img,
+                        palette: pal.clone(),
+                    });
+                }
+            }
+            if let Ok(font) = decode_font(&d) {
+                let fpal = vec![[0, 0, 0], [255, 255, 255]];
+                for (i, img) in font.into_iter().enumerate() {
+                    let code = FONT_FIRST_CODE as usize + i;
+                    let ch = if (0x21..0x7f).contains(&code) {
+                        format!(" '{}'", code as u8 as char)
+                    } else {
+                        String::new()
+                    };
+                    assets.push(Asset {
+                        name: format!("glyph {i}{ch}"),
+                        kind: AssetKind::Font,
+                        group: "8x8 font".into(),
+                        image: img,
+                        palette: fpal.clone(),
+                    });
+                }
+            }
+        }
+    }
     AmigaAssets { assets, report }
+}
+
+/// Downsampled outdoor world: every `step` x `step` block of 8x8 tiles
+/// is replaced by one 8x8-pixel image that shows a reduced copy of the
+/// block (each source tile becomes `8 / step` pixels), using the 16
+/// in-game colours.
+pub fn world_overview(data: &[u8], tiles: &MapTiles, step: usize) -> Result<IndexedImage, String> {
+    let n = WORLD_TILES / step;
+    let mut img = IndexedImage::new(n, n);
+    for by in 0..n {
+        for bx in 0..n {
+            let mut count = [0u32; 16];
+            for j in 0..step {
+                for i in 0..step {
+                    let t = world_tile_index(data, bx * step + i, by * step + j)?;
+                    let tile = &tiles.a[t as usize % tiles.a.len()];
+                    for &v in &tile.px {
+                        count[v as usize % 16] += 1;
+                    }
+                }
+            }
+            let best = (0..16).max_by_key(|&k| count[k]).unwrap_or(0);
+            img.px[by * n + bx] = best as u8;
+        }
+    }
+    Ok(img)
 }

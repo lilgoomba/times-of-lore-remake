@@ -19,6 +19,7 @@ pub enum Page {
     Pictures,
     Sprites,
     Tiles,
+    Maps,
 }
 
 impl Page {
@@ -28,6 +29,7 @@ impl Page {
             Page::Pictures => "2 pictures",
             Page::Sprites => "3 sprites",
             Page::Tiles => "4 wall tiles",
+            Page::Maps => "5 maps + font",
         }
     }
 }
@@ -44,6 +46,8 @@ pub struct AmigaView {
     pictures: Vec<Asset>,
     sprite_groups: Vec<(String, Vec<Asset>)>,
     tile_groups: Vec<(String, Vec<Asset>)>,
+    map_groups: Vec<(String, Vec<Asset>)>,
+    pub map_item: usize,
     origin: String,
     message: Vec<String>,
 }
@@ -61,6 +65,8 @@ impl AmigaView {
             pictures: Vec::new(),
             sprite_groups: Vec::new(),
             tile_groups: Vec::new(),
+            map_groups: Vec::new(),
+            map_item: 0,
             origin: String::new(),
             message,
         }
@@ -71,6 +77,7 @@ impl AmigaView {
         let mut pictures = Vec::new();
         let mut sprite_groups: Vec<(String, Vec<Asset>)> = Vec::new();
         let mut tile_groups: Vec<(String, Vec<Asset>)> = Vec::new();
+        let mut map_groups: Vec<(String, Vec<Asset>)> = Vec::new();
         for a in all.assets {
             let groups = match a.kind {
                 AssetKind::Picture => {
@@ -79,6 +86,7 @@ impl AmigaView {
                 }
                 AssetKind::SpriteCell => &mut sprite_groups,
                 AssetKind::Tile16 => &mut tile_groups,
+                AssetKind::MapTile8 | AssetKind::Map | AssetKind::Font => &mut map_groups,
             };
             match groups.last_mut() {
                 Some((g, v)) if *g == a.group => v.push(a),
@@ -95,6 +103,9 @@ impl AmigaView {
         if !tile_groups.is_empty() {
             pages.push(Page::Tiles);
         }
+        if !map_groups.is_empty() {
+            pages.push(Page::Maps);
+        }
         let origin = match &src.volume_name {
             Some(v) => format!("{} ({}, volume {:?})", src.origin.display(), src.kind, v),
             None => format!("{} ({})", src.origin.display(), src.kind),
@@ -110,6 +121,8 @@ impl AmigaView {
             pictures,
             sprite_groups,
             tile_groups,
+            map_groups,
+            map_item: 0,
             origin,
             message: Vec::new(),
         }
@@ -146,6 +159,7 @@ impl AmigaView {
                     self.picture = (self.picture as isize + d).rem_euclid(n) as usize;
                 }
             }
+            Some(Page::Maps) => self.next_map(d),
             Some(Page::Sprites) | Some(Page::Tiles) => {
                 let max = self.sheet_lines().saturating_sub(3) as isize;
                 self.scroll = (self.scroll as isize + d).clamp(0, max) as usize;
@@ -221,6 +235,7 @@ impl AmigaView {
             Page::Pictures => "Amiga pictures",
             Page::Sprites => "Amiga sprite cells (32x32)",
             Page::Tiles => "Amiga wall tiles (16x16, ZDATA.PRG)",
+            Page::Maps => "Amiga top-down maps, 8x8 map tiles and font",
         };
         c.text(8, 6, title, ACCENT);
         let tabs: Vec<String> = self
@@ -234,17 +249,18 @@ impl AmigaView {
                 }
             })
             .collect();
-        c.text(230, 6, &tabs.join(" "), FG);
+        c.text(300, 6, &tabs.join(" "), FG);
         c.text(8, 18, &self.origin, DIM);
         match page {
             Page::Files => self.render_files(&mut c),
             Page::Pictures => self.render_picture(&mut c),
             Page::Sprites | Page::Tiles => self.render_sheet(&mut c),
+            Page::Maps => self.render_maps(&mut c),
         }
         c.text(
             8,
             h - 12,
-            "Tab/1-4 page   Left/Right item   Up/Down scroll   M mask   S screenshot   Esc quit",
+            "Tab/1-5 page   Left/Right item   Up/Down scroll   M mask   S screenshot   Esc quit",
             DIM,
         );
         c
@@ -367,6 +383,72 @@ impl AmigaView {
                 y += 4;
             }
         }
+    }
+
+    fn map_items(&self) -> Vec<&Asset> {
+        self.map_groups.iter().flat_map(|(_, v)| v.iter()).collect()
+    }
+
+    pub fn next_map(&mut self, d: isize) {
+        let n = self.map_items().len() as isize;
+        if n > 0 {
+            self.map_item = (self.map_item as isize + d).rem_euclid(n) as usize;
+        }
+    }
+
+    fn render_maps(&self, c: &mut Canvas) {
+        let items = self.map_items();
+        if items.is_empty() {
+            return;
+        }
+        let idx = self.map_item.min(items.len() - 1);
+        let a = items[idx];
+        // Single 8x8 tiles and glyphs are shown as part of their sheet,
+        // 32 per row, so the page is useful instead of one giant tile.
+        let sheet = matches!(a.kind, AssetKind::MapTile8 | AssetKind::Font);
+        if sheet {
+            let group = self
+                .map_groups
+                .iter()
+                .find(|(_, v)| v.iter().any(|x| std::ptr::eq(x, a)))
+                .map(|(_, v)| v.as_slice())
+                .unwrap_or(&[]);
+            let pos = group.iter().position(|x| std::ptr::eq(x, a)).unwrap_or(0);
+            c.text(
+                8,
+                30,
+                &format!("{}   ({}/{})", a.group, idx + 1, items.len()),
+                FG,
+            );
+            let per_row = 32;
+            let (s, cw, rh) = (2usize, 20usize, 30usize);
+            for (i, t) in group.iter().enumerate() {
+                let x = 8 + (i % per_row) * cw;
+                let y = 48 + (i / per_row) * rh;
+                Self::blit(c, t, x, y, s, false);
+                let col = if i == pos { ACCENT } else { DIM };
+                let label = match t.name.strip_prefix("glyph ") {
+                    Some(rest) => rest
+                        .split_once(' ')
+                        .map(|(_, ch)| ch.trim_matches('\'').to_string())
+                        .unwrap_or_default(),
+                    None => format!("{i:02x}"),
+                };
+                c.text(x, y + 8 * s + 1, &label, col);
+            }
+            return;
+        }
+        c.text(
+            8,
+            30,
+            &format!("{}: {}   ({}/{})", a.group, a.name, idx + 1, items.len()),
+            FG,
+        );
+        // Fit into the area below the title and above the help line.
+        let (aw, ah) = (624usize, 408usize);
+        let s = (aw / a.image.w.max(1)).min(ah / a.image.h.max(1)).max(1);
+        let x = 8 + (aw.saturating_sub(a.image.w * s)) / 2;
+        Self::blit(c, a, x, 46, s, false);
     }
 
     pub fn render_scaled(&self, scale: usize) -> Canvas {
