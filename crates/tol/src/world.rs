@@ -58,13 +58,13 @@ impl Layout {
 /// One NES 16x16 background metatile, RGB.
 pub type NesMeta = [[u8; 3]; 256];
 
-/// The NES overworld drawn with its own tiles: country and town sheets.
+/// The NES overworld drawn with its own tiles: country and special-area sheets.
 pub struct NesTiles {
     pub country: Vec<NesMeta>,
-    /// Town sheets: 0 = northern towns (set 2), 1 = southern (set 3).
-    pub town: [Vec<NesMeta>; 2],
+    /// Special-area sheets: 0 = forest and crater (set 2), 1 = desert (set 3).
+    pub area: [Vec<NesMeta>; 2],
     pub terrain: Vec<Terrain>,
-    /// For each super-block: 0 country, 1 or 2 = town sheet index + 1.
+    /// For each super-block: 0 country, 1 or 2 = area sheet index + 1.
     pub sheet: [[u8; 32]; 32],
 }
 
@@ -209,8 +209,8 @@ fn nes_metatiles(rom: &Rom, set: usize) -> Result<Vec<(NesMeta, usize)>, String>
         let cols = tol_rom::palette::rgb4(sub);
         let mut px = [[0u8; 3]; 256];
         let mut light = 0usize;
-        for q in 0..4 {
-            let t = w.metatiles[m][q] as usize;
+        for (q, &t) in w.metatiles[m].iter().enumerate() {
+            let t = t as usize;
             let tile = tol_rom::chr::decode_tile(&chr[t * 16..t * 16 + 16]);
             let (cx, cy) = ((q & 1) * 8, (q >> 1) * 8);
             for yy in 0..8 {
@@ -243,7 +243,7 @@ fn build_nes_tiles(rom: &Rom, w: &NesWorld) -> Result<NesTiles, String> {
         })
         .collect();
     let mut sheet = [[0u8; 32]; 32];
-    for &(x, y) in &w.towns {
+    for &(x, y) in &w.areas {
         for dx in 0..2usize {
             for dy in 0..2usize {
                 let (sx, sy) = ((x as usize).wrapping_sub(dx), (y as usize).wrapping_sub(dy));
@@ -261,7 +261,7 @@ fn build_nes_tiles(rom: &Rom, w: &NesWorld) -> Result<NesTiles, String> {
     let t3 = it.next().unwrap_or_default();
     Ok(NesTiles {
         country,
-        town: [t2, t3],
+        area: [t2, t3],
         terrain,
         sheet,
     })
@@ -450,7 +450,7 @@ impl Overworld {
                             let set = if sh == 0 {
                                 &nt.country
                             } else {
-                                &nt.town[sh as usize - 1]
+                                &nt.area[sh as usize - 1]
                             };
                             blit16(f, &set[m], x, y);
                         } else {

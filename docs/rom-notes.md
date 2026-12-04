@@ -185,9 +185,12 @@ gates and similar objects open. The movement code in the fixed bank at
 128-255 are always bank 1 set 0 (font and frame, loaded at boot into
 `$1800`). Tiles 0-127 are streamed in by bank 6 `$8713` / `$86F2` one block
 per frame when the camera moves to another area: bank 1 set 1 for the
-open country, set 2 or 3 in towns. The towns are given by a table of 41
-super-block corners at bank 6 `$8796` (x, y pairs, rounded camera
-position); set 2 is used if y < `$16`, set 3 otherwise. Bank 6 `$8682`
+open country, set 2 or 3 in three special areas. The areas are given by
+a table of 41 super-block corners at bank 6 `$8796` (x, y pairs, rounded
+camera position); set 2 is used if y < `$16`, set 3 otherwise. The
+corners cover the north-west forest (super-blocks 6-9, 5-8; set 2), a red
+crater-like site south of the centre (12-14, 19-21; set 2) and the desert
+with its ruins (18-21, 22-25; set 3). Towns use the country sheet. Bank 6 `$8682`
 similarly streams sprite sheets into CHR `$0000` from bank 3, chosen by
 the high nibble of a 32 x 32 table at bank 6 `$9D68` (one byte per
 super-block; probably also danger level / music).

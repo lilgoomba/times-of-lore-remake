@@ -25,11 +25,14 @@ pub const METATILE_PALETTES: u16 = 0xA800;
 pub const METATILE_FLAGS: u16 = 0xA900;
 
 /// Bank and address of the list of super-block corners where the
-/// background uses a town tile sheet instead of the country one
-/// (bank 6, routine `$8713`). Each entry is two bytes, x then y.
-pub const TOWN_TABLE_BANK: usize = 6;
-pub const TOWN_TABLE: u16 = 0x8796;
-pub const TOWN_TABLE_LEN: usize = 41;
+/// background uses a special-area tile sheet instead of the country one
+/// (bank 6, routine `$8713`). Each entry is two bytes, x then y. The 41
+/// corners form three areas: the north-west forest (super-blocks 6-9,
+/// 5-8), a red crater-like site (12-14, 19-21) and the desert with its
+/// ruins (18-21, 22-25).
+pub const AREA_TABLE_BANK: usize = 6;
+pub const AREA_TABLE: u16 = 0x8796;
+pub const AREA_TABLE_LEN: usize = 41;
 
 /// World size in 8x8 tiles.
 pub const WORLD_TILES: usize = 1024;
@@ -54,13 +57,14 @@ pub struct NesWorld {
     pub metatiles: Vec<[u8; 4]>,
     pub palettes: Vec<u8>,
     pub flags: Vec<u8>,
-    /// Super-block corners (x, y) of the town areas.
-    pub towns: Vec<(u8, u8)>,
+    /// Super-block corners (x, y) of the special areas (forest, crater,
+    /// desert) that use their own background sheet.
+    pub areas: Vec<(u8, u8)>,
 }
 
 impl NesWorld {
-    /// Build from the raw 16 KiB bank 2 and the town list.
-    pub fn from_bank(bank2: &[u8], towns: Vec<(u8, u8)>) -> Result<NesWorld, String> {
+    /// Build from the raw 16 KiB bank 2 and the special-area list.
+    pub fn from_bank(bank2: &[u8], areas: Vec<(u8, u8)>) -> Result<NesWorld, String> {
         if bank2.len() < 0x4000 {
             return Err(format!("map bank is {} bytes, need 16384", bank2.len()));
         }
@@ -74,21 +78,21 @@ impl NesWorld {
             metatiles: mt.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
             palettes: at(METATILE_PALETTES, 256).iter().map(|p| p & 3).collect(),
             flags: at(METATILE_FLAGS, 256),
-            towns,
+            areas,
         })
     }
 
     /// Read the tables from the player's ROM.
     pub fn from_rom(rom: &Rom) -> Result<NesWorld, String> {
         let bank2 = rom.prg_bank(MAP_BANK).ok_or("ROM has no PRG bank 2")?;
-        let mut towns = Vec::with_capacity(TOWN_TABLE_LEN);
-        for i in 0..TOWN_TABLE_LEN {
-            let a = TOWN_TABLE + 2 * i as u16;
-            let x = rom.cpu_read(TOWN_TABLE_BANK, a).ok_or("town table")?;
-            let y = rom.cpu_read(TOWN_TABLE_BANK, a + 1).ok_or("town table")?;
-            towns.push((x, y));
+        let mut areas = Vec::with_capacity(AREA_TABLE_LEN);
+        for i in 0..AREA_TABLE_LEN {
+            let a = AREA_TABLE + 2 * i as u16;
+            let x = rom.cpu_read(AREA_TABLE_BANK, a).ok_or("area table")?;
+            let y = rom.cpu_read(AREA_TABLE_BANK, a + 1).ok_or("area table")?;
+            areas.push((x, y));
         }
-        NesWorld::from_bank(bank2, towns)
+        NesWorld::from_bank(bank2, areas)
     }
 
     /// Metatile number at metatile coordinates (wraps at the world edge,
@@ -112,12 +116,12 @@ impl NesWorld {
     }
 
     /// Background sheet (PRG bank 1 set) the game streams in for the
-    /// super-block at (sx, sy): 1 = country, 2 = northern towns,
-    /// 3 = southern towns. The game picks it from the camera position
-    /// rounded to the nearest super-block corner, so a town entry (x, y)
+    /// super-block at (sx, sy): 1 = country, 2 = special areas with
+    /// y < `$16` (forest, crater), 3 = the others (desert). The game picks it from the camera position
+    /// rounded to the nearest super-block corner, so an entry (x, y)
     /// covers the four super-blocks that meet at that corner.
     pub fn bg_sheet(&self, sx: usize, sy: usize) -> usize {
-        for &(x, y) in &self.towns {
+        for &(x, y) in &self.areas {
             let (x, y) = (x as usize, y as usize);
             if (sx == x || sx + 1 == x) && (sy == y || sy + 1 == y) {
                 return if y < 0x16 { 2 } else { 3 };
@@ -227,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn town_sheets() {
+    fn area_sheets() {
         let w = NesWorld::from_bank(&bank(), vec![(6, 5), (12, 0x16)]).unwrap();
         assert_eq!(w.bg_sheet(5, 4), 2);
         assert_eq!(w.bg_sheet(6, 5), 2);

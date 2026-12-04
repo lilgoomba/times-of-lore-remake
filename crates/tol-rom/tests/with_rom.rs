@@ -72,7 +72,7 @@ fn overworld_map_decodes() {
     }
     assert_eq!(used.iter().filter(|&&u| u).count(), 224);
     assert!(walk > 100_000, "walkable metatiles: {walk}");
-    assert_eq!(w.towns.len(), tol_rom::world::TOWN_TABLE_LEN);
+    assert_eq!(w.areas.len(), tol_rom::world::AREA_TABLE_LEN);
     let img = tol_rom::world::render_world(&rom, &w, 0, 0, 4, 4).unwrap();
     assert_eq!((img.width, img.height), (64, 64));
 }
