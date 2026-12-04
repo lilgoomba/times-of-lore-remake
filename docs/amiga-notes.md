@@ -174,7 +174,10 @@ colours). Three layouts were found:
 ### Sprite cells
 
 - `CHARACT0.ST`, `CHARACT1.ST`, `CHARACT2.ST`: 20 cells each, the three
-  player characters in several directions/frames.
+  player characters. Read off the sheets: cells 0-3 walk facing down
+  (towards the viewer), 4-7 up, 8-11 right, 12-15 left, 16-19 attack
+  poses. `tol` uses this order; the game code that picks them is not
+  traced yet.
 - `ALLDATA.CRN` `0x00000`-`0x14A00`: 132 cells (NPCs, small monsters,
   items).
 - `ALLDATA.CRN` `0x14A00`-`0x16080`: 9 cells in the same 32x32 format:
@@ -245,9 +248,16 @@ rendered overview. The playable part (coast, forests, rivers, desert,
 mountains, towns, roads) renders cleanly.
 
 **Tile attributes.** Header entry 13 (`0x23F00`) points to a 256-byte
-table with mostly 0/1 values, read by `$7688` as `(a3, tile) & 0x0F`:
-probably passability or tile type. Header entry 14 (`0x24000`) is another
-256-byte table, not decoded.
+table, read by `$7688` as `(a3, tile) & 0x0F`. **Bit 0 = solid**: checked
+by overlaying it on the rendered world, it is set on trees, water,
+walls, roofs and the unused filler tile `0x7F`, and clear on grass,
+sand and roads. `tol` uses it for collision on the Amiga map
+(`tol_amiga::maps::tile_attributes`, `ATTR_SOLID`). Values 2, 4 and 5
+occur on 9 tiles; their meaning is unknown. Header entry 14 (`0x24000`)
+is another 256-byte table, not decoded.
+
+The playable part of the world is the top 1536 tile rows
+(`WORLD_PLAYABLE_HEIGHT`); below it the tree points at filler.
 
 ### ZDATA.PRG: 16x16 wall tiles
 
@@ -328,11 +338,14 @@ damaged entry and a file with extension blocks).
 
 ## Open questions / next steps
 
-1. Build a mapping from NES metatiles to Amiga 8x8 tile groups (2x2),
-   comparing the NES maps with the Amiga outdoor world and map pieces.
+1. NES vs Amiga overworld: same world, redrawn at a different,
+   non-uniform scale; see [overworld.md](overworld.md) for the
+   comparison and the runtime terrain translation `tol` uses. Still to
+   do: a landmark warp between the two, and the map pieces vs the NES
+   interiors.
 2. Work out what the layers 1 and 2 of the map pieces are (stone-style
-   version of the same map? objects?), and the meaning of the two
-   256-byte tables at header entries 13 and 14 (tile attributes?).
+   version of the same map? objects?), and the table at header entry 14 (entry 13 is the tile
+   attributes, bit 0 = solid).
 3. Decode the tables at `ALLDATA.CRN` `0x16080`-`0x16848` (location /
    hotspot tables?) and the rest of the extra 32x32 cells.
 4. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for
