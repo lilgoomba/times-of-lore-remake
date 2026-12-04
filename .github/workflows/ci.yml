@@ -1,0 +1,65 @@
+# Build, test, clippy and rustfmt on Linux, then build the Linux AppImage
+# and keep it as a workflow artifact.
+#
+# No job has the original ROM: the tests that need it
+# (crates/tol-rom/tests/with_rom.rs, TOL_ROM) skip themselves.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (build, test, clippy, fmt, AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: SDL2 and tools
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev xvfb file
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Test (ROM tests skip without TOL_ROM)
+        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: No game data tracked
+        run: |
+          if git ls-files | grep -iE '\.(nes|fds|unf|unif|adf|adz|hdf|7z|zip|lha|chr)$'; then
+            echo "game data is tracked"; exit 1
+          fi
+      - name: Build the AppImage
+        run: packaging/build-appimage.sh
+      - name: Check the AppImage
+        run: |
+          img=$(ls build/times-of-lore-remake-*-x86_64.AppImage)
+          ls -l "$img"
+          chmod +x "$img"
+          (cd build && "./$(basename "$img")" --appimage-extract >/dev/null)
+          if find build/squashfs-root -type f | grep -iE '\.(nes|fds|unf|unif|adf|adz|hdf|7z|lha|chr)$'; then
+            echo "game data in the AppImage"; exit 1
+          fi
+          ./build/squashfs-root/AppRun --version
+          # Without a ROM it shows the "no ROM" screen and exits 2.
+          if xvfb-run -a ./build/squashfs-root/AppRun --info 2>/dev/null; then
+            echo "expected exit 2 without a ROM"; exit 1
+          fi
+          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software timeout 5 ./build/squashfs-root/AppRun || test $? -eq 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: build/times-of-lore-remake-*-x86_64.AppImage

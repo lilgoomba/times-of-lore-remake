@@ -1,0 +1,11 @@
+[package]
+name = "tol-rom"
+description = "Clean-room reader for the Times of Lore (NES, USA) ROM: iNES header, verification, CHR tile-block decompression, palettes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sha1 = "0.10"

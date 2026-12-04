@@ -1,0 +1,27 @@
+/target
+/target-*/
+/build/
+
+# Never commit original game data (NES ROM, Amiga files) or anything
+# extracted from it. These patterns are a safety net.
+*.nes
+*.NES
+*.fds
+*.unf
+*.unif
+*.7z
+*.zip
+*.lha
+*.adf
+*.ADF
+*.adz
+*.hdf
+*.chr
+*.CHR
+/rom/
+/roms/
+/amiga/
+/game/
+/gamedata/
+/screens/
+/tol-screens/

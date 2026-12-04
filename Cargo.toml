@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/tol-rom", "crates/tolview"]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/lilgoomba/times-of-lore-remake"
+rust-version = "1.75"
+
+# Release builds (the AppImage): fully optimised, one codegen unit, LTO,
+# symbols stripped.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,22 @@
+[package]
+name = "tolview"
+description = "Tile-sheet viewer for Times of Lore (NES), reading your own ROM at runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tol-rom = { path = "../tol-rom" }
+sdl2 = "0.37"
+png = "0.17"
+
+[features]
+# Build SDL2 from source (needs cmake and a C compiler) and link it in, for
+# platforms without a system SDL2.
+bundled = ["sdl2/bundled", "sdl2/static-link"]
+
+[[bin]]
+name = "tolview"
+path = "src/main.rs"
