@@ -25,19 +25,24 @@ Each step is checked against the Amiga original running in an emulator.
     integer scaling
   - 8-direction movement, keyboard and gamepad, Amiga player sprites with
     walk cycles
-  - Collision from the Amiga tile attribute table
+  - Collision by the Amiga's own rule (3-tile leading edge, attribute
+    dispatch), decoded from `AM-GAME`
   - AppImage main program (tolview ships beside it)
+- [x] **Buildings**: the 44 building placements read from `AM-GAME`;
+  roofs outdoors, entering through doors (with locks), interior layers
+  with the second tile bank and interior attributes, stairs between
+  floors
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
 - [ ] **1. Amiga game data**
-  - Building and dungeon entrances; how interiors link to the overworld
-  - NPC and monster placement, objects and items
+  - Map transitions (doors outside building placements: dungeons etc.)
+  - Fixed NPC placement (probably in the `SAVEGAME.DAT` state), objects
+    and items
   - Text: dialogue, messages, item and NPC names (`AMERICAN.GRA`)
-  - Layers 1 and 2 of the map pieces; the second 256-byte tile table
-- [ ] **2. Interiors**: entering and leaving buildings and dungeons,
-  rendering the map pieces with the second tile bank
+- [ ] **2. Interiors**: the exact exit rule (attribute 5 timer),
+  dungeons
 - [ ] **3. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
   icon bar, message window
 - [ ] **4. NPCs and dialogue**: placement, movement, conversation,

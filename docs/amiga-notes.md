@@ -231,10 +231,9 @@ blocks, and the number of layers (2 or 3). Then come the layers, each
 `width * height` bytes of block indices. Sizes: 12x12, 16x12, 12x8 (4
 pieces), 8x8 (2), 8x4 (3), 4x8 and 4x4 (2). A block is 16 tile indices
 (4x4 tiles of 8x8 pixels), so one block is 32x32 pixels and a piece is up
-to 512x384 pixels. Layer 0 looks like the normal interior; the other
-layers of several pieces are the same layout drawn with the grey stone
-tiles (dungeon style) or contain other data. Which layer is used when is
-not known yet.
+to 512x384 pixels. Layer 0 is the outside view (roofs); layers 1
+and 2 are the floors inside (ground floor, upper floor or cellar). Which
+layer is shown is described under *Buildings* below.
 
 **Outdoor world.** A 5-level tree, looked up by `AM-GAME` at `$7604`:
 the top level is the 8x8 grid at `0x20A80`; each entry selects a 4x4
@@ -248,13 +247,11 @@ rendered overview. The playable part (coast, forests, rivers, desert,
 mountains, towns, roads) renders cleanly.
 
 **Tile attributes.** Header entry 13 (`0x23F00`) points to a 256-byte
-table, read by `$7688` as `(a3, tile) & 0x0F`. **Bit 0 = solid**: checked
-by overlaying it on the rendered world, it is set on trees, water,
-walls, roofs and the unused filler tile `0x7F`, and clear on grass,
-sand and roads. `tol` uses it for collision on the Amiga map
-(`tol_amiga::maps::tile_attributes`, `ATTR_SOLID`). Values 2, 4 and 5
-occur on 9 tiles; their meaning is unknown. Header entry 14 (`0x24000`)
-is another 256-byte table, not decoded.
+table, read by `$7688` as `(a3, tile) & 0x0F`. It is byte-identical to the
+copy in `AM-GAME` at `$93B6`. The values and what the movement code
+does with them are under *Collision* below. Header entry 14 (`0x24000`)
+holds the attributes of the 64 alternative (bank B) tiles in its first
+64 bytes; what bytes 64-255 are for is not known.
 
 The playable part of the world is the top 1536 tile rows
 (`WORLD_PLAYABLE_HEIGHT`); below it the tree points at filler.
@@ -277,6 +274,90 @@ The playable part of the world is the top 1536 tile rows
   1-4 for now; the exact role of planes 0 and 4 (transparency masks?) is
   still open.
 
+## Collision, buildings and objects (from the AM-GAME code)
+
+Addresses are code addresses in the ADF build of `AM-GAME` (decompressed
+file offset minus `0x1C`). The WHDLoad `AM-GAME` is a different build;
+its tables sit `0x40` later, and `tol_amiga::program` finds all of them
+by byte signatures, so both builds work.
+
+### Collision
+
+- `$44D8`/`$4528` fill a 5x5 grid of tile attributes at `$4ED2` around
+  the player. The player's body is 3x3 tiles (24x24 pixels); a step
+  moves 4 pixels.
+- When a step crosses a tile boundary (`$6FBE` right, `$70FC` left, and
+  the matching up/down routines), the **3 tiles on the leading edge**
+  are compared, with bit 3 masked off (`& $F7`). If they differ, the
+  move is blocked. If they are equal, `$7694` dispatches on the value
+  through the jump table at `$76BC`:
+
+| value (`& 7`) | meaning | handler |
+| --- | --- | --- |
+| 0 | open | `$786A` (returns 0) |
+| 1, 6, 7 | blocked | |
+| 2 | door | `$76E4` |
+| 3 | stairs, floor + 1 | `$796C` / `$7A10` |
+| 4 | stairs, floor - 1 | `$7A2A` |
+| 5 | leave building: `$7AA0` sets a timer `$111F6 = 7`; the exit itself is `$7AAC`, called from `$6F96` | |
+
+  Value 8 (bit 3 alone) is masked to 0, so it is open.
+- So there is no per-pixel collision and no "nudge" around corners: a
+  move is allowed only if the whole leading edge is the same kind of
+  tile. `tol` implements this rule in `crates/tol/src/game.rs`
+  (`Player::nudge`), with `Attr` in `tol_amiga::maps`.
+
+### Inside attributes and the tile-bank swap
+
+`$9352` toggles the flag `$93B4` on every enter and exit. It swaps tiles
+64-127 of bank A with the 64 tiles of bank B, and switches the attribute
+table: inside, `$94B6` is used, which is entry 13 with entries 64-127
+replaced by the first 64 bytes of header entry 14
+(`tol_amiga::maps::interior_tile_attributes`).
+
+### Buildings (map-piece placements)
+
+Placement routine `$4F64`:
+
+- `$5228`: lists of placement slots by `x >> 8`.
+- `$51C8`: piece type per slot (47 slots, 127 = unused, `$FFFF` = end).
+  44 slots are used.
+- `$52B0`: position of each slot (x, y in tiles).
+- Per piece type: width - 1 `$5160`, height - 1 `$5194`, row stride
+  `$5146`, layer size `$51AE`.
+
+Inside a placement's rectangle the piece's tile replaces the world tile
+(the world tree has a filler pattern there). The layer shown is 0 (the
+roof/outside view), unless the slot is the current building (`$11264`);
+then it is the floor `$11262` XOR 3.
+
+Entering (`$7718` / `$77DC` / `$782A`):
+
+- A door tile inside a placement enters it. The lock item comes from
+  `$111FE[type]`: bit 7 set means no lock. Types 0 and 7 need item
+  `$7F`; type 12 needs `$21`, which the code always refuses.
+- The floor is set to `$5112[type]` XOR 3, so the entry layer is
+  `$5112[type]` = `1,2,1,1,1,1,2,1,1,1,1,1,1` for types 0-12.
+- Slot 1 can only be entered when the floor is 3.
+- A door outside any placement goes to `$772C`: map transitions (for
+  x >= `$400` it calls `$7C1E(3)`). Not implemented in `tol`.
+
+Stairs change the floor by one and the layer follows (`floor XOR 3`).
+`tol --buildings` lists all 44 placements with their doors.
+
+### Objects, NPCs and monsters
+
+- 72 object slots: x `$113D4`, y `$11464`, building `$1138C`, layer
+  `$11344`, active `$112B4`; the count is the word at `$44D6`. They are
+  all zero in the file (BSS) and filled at run time.
+- `$12F8` spawns random monsters near the view, using the random number
+  generator at `$2D34`, when `$11264 == $2E` (outdoors).
+- `$1123A` holds the game clock as ASCII `HHMM`, compared at `$4DB2`.
+- Where the fixed NPCs (townspeople, shopkeepers) are placed at the
+  start is not found yet. `SAVEGAME.DAT` (5,782 bytes, in the WHDLoad
+  folder) looks like a dump of the game state and probably contains
+  them.
+
 ## NES vs Amiga: sizes and mapping
 
 What is known about how the two versions relate:
@@ -296,7 +377,8 @@ Amiga 32x32 character cell covers the area of four NES 16x16 metatiles.
 
 For the remake this means:
 
-- The NES map data and logic stay the source of the world. For drawing
+- (Historical: the remake now uses the Amiga world only.) The NES map
+  data and logic were the source of the world. For drawing
   with Amiga art, each NES metatile needs a matching group of 2x2 Amiga
   8x8 tiles (or one Amiga 4x4-tile block, which has the same 32-pixel
   size as an NES metatile on screen if the NES is drawn at 2x).
@@ -322,7 +404,10 @@ For the remake this means:
   `$TOL_AMIGA`, `~/.local/share/times-of-lore-remake/amiga/`, the program
   folder and the current folder.
 - `maps`: 8x8 top-down map tiles (both banks), 8x8 font, map pieces and
-  their layers, 4x4-tile blocks, and the outdoor world tree.
+  their layers, 4x4-tile blocks, the outdoor world tree, and the tile
+  attributes (`Attr`, outside and inside tables).
+- `program`: tables read from `AM-GAME` by signature: building
+  placements, entry layers and lock items.
 - `assets`: decodes the known graphics into a list of pictures, sprite
   cells, wall tiles, map tiles, rendered map pieces, an outdoor world
   overview and font glyphs, plus a per-file compression report.
@@ -338,14 +423,11 @@ damaged entry and a file with extension blocks).
 
 ## Open questions / next steps
 
-1. NES vs Amiga overworld: same world, redrawn at a different,
-   non-uniform scale; see [overworld.md](overworld.md) for the
-   comparison and the runtime terrain translation `tol` uses. Still to
-   do: a landmark warp between the two, and the map pieces vs the NES
-   interiors.
-2. Work out what the layers 1 and 2 of the map pieces are (stone-style
-   version of the same map? objects?), and the table at header entry 14 (entry 13 is the tile
-   attributes, bit 0 = solid).
+1. The exact exit rule (the attribute 5 timer `$111F6`); `tol`
+   leaves a building when the body no longer overlaps its rectangle.
+2. Doors outside placements (`$772C`, map transitions such as
+   dungeons), the fixed NPC placement (`SAVEGAME.DAT`?), and header
+   entry 14 bytes 64-255.
 3. Decode the tables at `ALLDATA.CRN` `0x16080`-`0x16848` (location /
    hotspot tables?) and the rest of the extra 32x32 cells.
 4. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for

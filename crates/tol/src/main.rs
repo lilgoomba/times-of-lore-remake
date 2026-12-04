@@ -36,6 +36,7 @@ OPTIONS:
     --screenshot <file>   Render one frame to a PNG and exit (no window)
     --walk <dx,dy>        With --screenshot: walk this way first...
     --frames <n>          ...for n ticks (50 per second)
+    --route <list>        With --screenshot: several walks, e.g. -1,0:60;0,1:20
     -h, --help            Print this help
     -V, --version         Print the version and exit
 
@@ -63,6 +64,7 @@ struct Args {
     screenshot: Option<PathBuf>,
     walk: Input,
     frames: u32,
+    route: Vec<(Input, u32)>,
     dump_sprites: Option<PathBuf>,
     buildings: bool,
 }
@@ -121,6 +123,25 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                     dx: dx.signum() as i32,
                     dy: dy.signum() as i32,
                 };
+            }
+            "--route" => {
+                for seg in val()?.split(';').filter(|s| !s.trim().is_empty()) {
+                    let (d, n) = seg
+                        .split_once(':')
+                        .ok_or_else(|| format!("route segment {seg:?}: expected dx,dy:ticks"))?;
+                    let (dx, dy) = pair(d)?;
+                    let n = n
+                        .trim()
+                        .parse()
+                        .map_err(|e| format!("route {seg:?}: {e}"))?;
+                    a.route.push((
+                        Input {
+                            dx: dx.signum() as i32,
+                            dy: dy.signum() as i32,
+                        },
+                        n,
+                    ));
+                }
             }
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
@@ -509,6 +530,11 @@ fn main() -> ExitCode {
                 for _ in 0..args.frames {
                     g.tick(args.walk);
                 }
+                for &(input, n) in &args.route {
+                    for _ in 0..n {
+                        g.tick(input);
+                    }
+                }
                 let mut f = Frame::new(VIEW_W, VIEW_H);
                 g.draw(&mut f);
                 f
@@ -817,6 +843,13 @@ mod tests {
         assert_eq!(a.pos, Some((10, 20)));
         assert_eq!(a.walk, Input { dx: -1, dy: 0 });
         assert_eq!(a.frames, 5);
+        let r = parse_args(&argv("--route -1,0:60;0,1:20"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            r.route,
+            vec![(Input { dx: -1, dy: 0 }, 60), (Input { dx: 0, dy: 1 }, 20)]
+        );
         assert!(a.free);
     }
 
