@@ -1,18 +1,17 @@
-//! `tol`: scrolling overworld prototype of the unofficial Times of Lore
-//! remake. Amiga graphics; NES map layout and collision available.
+//! `tol`: the unofficial Times of Lore remake, built on the Amiga
+//! version. Currently an overworld prototype.
 //!
 //! The program contains no game data. It reads the user's Amiga disk
-//! image (required) and NES ROM (optional, for the NES layouts).
+//! image (ADF) or installed Amiga files (e.g. a WHDLoad folder).
 
 mod game;
 mod romfont;
-mod translate;
 mod world;
 
 use game::{camera, integer_scale, nearest_free, Facing, Input, Player, VIEW_H, VIEW_W};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use world::{Frame, Layout, Overworld};
+use world::{Frame, Overworld};
 
 const HELP: &str = "\
 tol - Times of Lore remake: overworld prototype
@@ -24,8 +23,6 @@ USAGE:
 OPTIONS:
     --amiga <path>        Amiga disk image (.adf) or folder with the game files
                           (also --adf; default: search, see below)
-    --rom <path>          NES ROM (optional; enables the NES layouts)
-    --layout <name>       amiga (default), nes, nes-original
     --pos <x,y>           Start position in world pixels
     --character <0-2>     Amiga player character sprite set
     --scale <n>           Initial window scale (default 3)
@@ -39,23 +36,20 @@ OPTIONS:
     -V, --version         Print the version and exit
 
 KEYS:
-    Arrows / WASD / gamepad   walk        Tab   next layout
+    Arrows / WASD / gamepad   walk
     1 2 3   character         C     collision on/off
     F1      show collision    F12   save screenshot
     Esc     quit
 
 FILES:
-    The Amiga files are searched in $TOL_AMIGA,
-    ~/.local/share/times-of-lore-remake/amiga/, the program's folder and the
-    current folder. The NES ROM in $TOL_ROM, ~/.local/share/times-of-lore-remake/,
-    the program's folder and the current folder.
+    The Amiga files (a .adf, or a folder with ALLDATA.CRN etc.) are searched
+    in $TOL_AMIGA, ~/.local/share/times-of-lore-remake/amiga/, the program's
+    folder and the current folder.
 ";
 
 #[derive(Debug, Default)]
 struct Args {
     amiga: Option<PathBuf>,
-    rom: Option<PathBuf>,
-    layout: Option<Layout>,
     pos: Option<(i64, i64)>,
     character: usize,
     scale: Option<u32>,
@@ -74,15 +68,6 @@ fn pair(s: &str) -> Result<(i64, i64), String> {
         .ok_or_else(|| format!("expected x,y, got {s:?}"))?;
     let p = |v: &str| v.trim().parse::<i64>().map_err(|e| format!("{v:?}: {e}"));
     Ok((p(a)?, p(b)?))
-}
-
-fn parse_layout(s: &str) -> Result<Layout, String> {
-    match s {
-        "amiga" => Ok(Layout::Amiga),
-        "nes" => Ok(Layout::Nes),
-        "nes-original" | "nes-orig" => Ok(Layout::NesOriginal),
-        _ => Err(format!("unknown layout {s:?} (amiga, nes, nes-original)")),
-    }
 }
 
 fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
@@ -104,8 +89,6 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "--amiga" | "--adf" => a.amiga = Some(val()?.into()),
-            "--rom" => a.rom = Some(val()?.into()),
-            "--layout" => a.layout = Some(parse_layout(&val()?)?),
             "--pos" => a.pos = Some(pair(&val()?)?),
             "--character" => {
                 a.character = val()?
@@ -146,71 +129,49 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
 struct Loaded {
     world: Option<Overworld>,
     amiga_path: Option<PathBuf>,
-    rom_path: Option<PathBuf>,
     messages: Vec<String>,
 }
 
 fn load(args: &Args) -> Loaded {
     let mut messages = Vec::new();
-    let rom_search = tol_rom::rom_locator::locate(args.rom.as_deref());
-    let mut rom = None;
-    if let Some(p) = &rom_search.found {
-        match tol_rom::ines::Rom::load(p) {
-            Ok(Ok(r)) => rom = Some(r),
-            Ok(Err(e)) => messages.push(format!("NES ROM {}: {e:?}", p.display())),
-            Err(e) => messages.push(format!("NES ROM {}: {e}", p.display())),
-        }
-    }
     let (amiga_path, searched) = tol_amiga::source::locate(args.amiga.as_deref());
     let mut world = None;
     match &amiga_path {
         None => {
             messages.push("No Times of Lore (Amiga) disk image found.".into());
             messages.push(String::new());
-            messages.push("Start tol with your disk image, e.g.".into());
+            messages.push("Start tol with your disk image or Amiga folder, e.g.".into());
             messages.push("  tol --amiga \"Times of Lore.adf\"".into());
+            messages.push("  tol --amiga TimesOfLore/data".into());
             messages.push("or put the .adf into one of these folders:".into());
             for d in &searched {
                 messages.push(format!("  {}", d.display()));
             }
             messages.push(String::new());
-            messages.push("An NES ROM (optional) adds the NES layouts.".into());
             messages.push("This program includes no game data.".into());
         }
         Some(p) => match tol_amiga::source::AmigaSource::open(p) {
             Err(e) => messages.push(format!("Amiga files {}: {e}", p.display())),
-            Ok(src) => match Overworld::load(&src, rom.as_ref()) {
+            Ok(src) => match Overworld::load(&src) {
                 Ok(w) => world = Some(w),
                 Err(e) => messages.push(format!("Amiga files {}: {e}", p.display())),
             },
         },
     }
-    if rom.is_none() && world.is_some() {
-        messages.push("No NES ROM found: only the Amiga layout is available.".into());
-    }
     Loaded {
         world,
         amiga_path,
-        rom_path: rom.as_ref().and(rom_search.found.clone()),
         messages,
     }
 }
 
-/// Default start positions (feet, world pixels), searched outwards for a
-/// free spot. Amiga: the road south of a castle gate; NES: the gate of
-/// the walled town west of the rivers.
-fn default_start(layout: Layout) -> (i64, i64) {
-    match layout {
-        Layout::Amiga => (5300, 4900),
-        _ => (2690, 3700),
-    }
-}
+/// Default start position (feet, world pixels): the road south of a
+/// castle gate. Searched outwards for a free spot.
+const DEFAULT_START: (i64, i64) = (5300, 4900);
 
 struct Game {
     world: Overworld,
-    layout: Layout,
-    /// One player per map: [Amiga, NES].
-    players: [Player; 2],
+    player: Player,
     character: usize,
     collision: bool,
     show_collision: bool,
@@ -218,64 +179,29 @@ struct Game {
 
 impl Game {
     fn new(world: Overworld, args: &Args) -> Game {
-        let mut layout = args.layout.unwrap_or(Layout::Amiga);
-        if layout.needs_nes() && !world.has_nes() {
-            eprintln!("tol: no NES ROM, using the Amiga layout");
-            layout = Layout::Amiga;
-        }
-        let mut g = Game {
+        let (x, y) = args.pos.unwrap_or(DEFAULT_START);
+        let free = nearest_free(x, y, 2048, &|px, py| world.walkable(px, py));
+        let (x, y) = free.unwrap_or((x, y));
+        Game {
             world,
-            layout,
-            players: [Player::new(0, 0); 2],
+            player: Player::new(x, y),
             character: args.character,
             collision: !args.free,
             show_collision: args.show_collision,
-        };
-        for (i, l) in [Layout::Amiga, Layout::Nes].into_iter().enumerate() {
-            let (x, y) = match args.pos {
-                Some(p) if (l == Layout::Amiga) == (layout == Layout::Amiga) => p,
-                _ => default_start(l),
-            };
-            let w = &g.world;
-            let free = if l.needs_nes() && !w.has_nes() {
-                None
-            } else {
-                nearest_free(x, y, 2048, &|px, py| w.walkable(l, px, py))
-            };
-            g.players[i] = Player::new(free.map_or(x, |p| p.0), free.map_or(y, |p| p.1));
         }
-        g
-    }
-
-    fn player(&mut self) -> &mut Player {
-        &mut self.players[usize::from(self.layout != Layout::Amiga)]
-    }
-
-    fn next_layout(&mut self) {
-        let mut l = self.layout.next();
-        while l.needs_nes() && !self.world.has_nes() {
-            l = l.next();
-        }
-        self.layout = l;
     }
 
     fn tick(&mut self, input: Input) {
-        let (layout, collision) = (self.layout, self.collision);
-        let p = self.players[usize::from(layout != Layout::Amiga)];
-        let mut p2 = p;
-        {
-            let w = &self.world;
-            let walk = |x: i64, y: i64| !collision || w.walkable(layout, x, y);
-            p2.step(input, &walk);
-        }
-        *self.player() = p2;
+        let (w, collision) = (&self.world, self.collision);
+        self.player
+            .step(input, &|x, y| !collision || w.walkable(x, y));
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        let p = *self.player();
-        let (ww, wh) = self.world.size(self.layout);
+        let p = self.player;
+        let (ww, wh) = self.world.size();
         let (cx, cy) = camera(p.x, p.y - 12, ww as i64, wh as i64, f.w as i64, f.h as i64);
-        self.world.render(self.layout, cx, cy, f);
+        self.world.render(cx, cy, f);
         if self.show_collision {
             self.draw_collision(f, cx, cy);
         }
@@ -298,8 +224,7 @@ impl Game {
         }
         f.fill_rect(0, 0, f.w, 9, [0, 0, 0]);
         let hud = format!(
-            "{}  {},{}{}",
-            self.layout.name(),
+            "{},{}{}",
             p.x,
             p.y,
             if self.collision { "" } else { "  FREE" }
@@ -311,7 +236,7 @@ impl Game {
         for y in 0..f.h {
             for x in 0..f.w {
                 let (wx, wy) = (cx + x as i64, cy + y as i64);
-                if (wx + wy) % 4 == 0 && !self.world.walkable(self.layout, wx, wy) {
+                if (wx + wy) % 4 == 0 && !self.world.walkable(wx, wy) {
                     f.put(x, y, [255, 0, 0]);
                 }
             }
@@ -350,16 +275,12 @@ fn print_info(l: &Loaded) {
     };
     println!("tol {}", env!("CARGO_PKG_VERSION"));
     println!("Amiga files: {}", show(&l.amiga_path));
-    println!("NES ROM:     {}", show(&l.rom_path));
     if let Some(w) = &l.world {
-        let (aw, ah) = w.size(Layout::Amiga);
+        let (aw, ah) = w.size();
         println!(
-            "Amiga world: {aw}x{ah} px, {} player sprite sets",
+            "World:       {aw}x{ah} px, {} player sprite sets",
             w.players.len()
         );
-        if w.has_nes() {
-            println!("NES world:   8192x8192 px");
-        }
     }
     for m in &l.messages {
         if !m.is_empty() {
@@ -580,11 +501,6 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
                     Keycode::Up | Keycode::W => ctl.up = true,
                     Keycode::Down | Keycode::S => ctl.down = true,
                     _ if repeat => {}
-                    Keycode::Tab => {
-                        if let Some(g) = &mut game {
-                            g.next_layout();
-                        }
-                    }
                     Keycode::Num1 | Keycode::Num2 | Keycode::Num3 => {
                         if let Some(g) = &mut game {
                             g.character = match k {
@@ -640,11 +556,6 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
                         Button::DPadRight => ctl.pad.dx = v,
                         Button::DPadUp => ctl.pad.dy = -v,
                         Button::DPadDown => ctl.pad.dy = v,
-                        Button::Back if down => {
-                            if let Some(g) = &mut game {
-                                g.next_layout();
-                            }
-                        }
                         _ => {}
                     }
                 }
@@ -710,12 +621,11 @@ mod tests {
     #[test]
     fn parses_options() {
         let a = parse_args(&argv(
-            "--adf x.adf --layout nes --pos 10,20 --walk -1,0 --frames 5 --free",
+            "--adf x.adf --pos 10,20 --walk -1,0 --frames 5 --free",
         ))
         .unwrap()
         .unwrap();
         assert_eq!(a.amiga.as_deref(), Some(Path::new("x.adf")));
-        assert_eq!(a.layout, Some(Layout::Nes));
         assert_eq!(a.pos, Some((10, 20)));
         assert_eq!(a.walk, Input { dx: -1, dy: 0 });
         assert_eq!(a.frames, 5);
@@ -725,10 +635,10 @@ mod tests {
     #[test]
     fn rejects_bad_options() {
         assert!(parse_args(&argv("--bogus")).is_err());
-        assert!(parse_args(&argv("--layout snes")).is_err());
+        assert!(parse_args(&argv("--rom x.nes")).is_err());
         assert!(parse_args(&argv("--pos 3")).is_err());
         assert!(parse_args(&argv("--scale 0")).is_err());
-        assert!(parse_args(&argv("--rom")).is_err());
+        assert!(parse_args(&argv("--amiga")).is_err());
     }
 
     #[test]

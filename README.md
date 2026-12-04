@@ -1,62 +1,52 @@
 # times-of-lore-remake
 
-**0.1.0-alpha.1: a walkable overworld prototype (`tol`) and an asset
-viewer (`tolview`).** An
-unofficial, modern-convenience remake of *Times of Lore*: the **graphics
-come from the Amiga version**, the **playstyle (gameplay, maps, logic and
-upgrades) from the NES (USA) version**. Written in Rust with SDL2; Linux
+**0.1.0-alpha.1: a walkable overworld prototype (`tol`).** An unofficial,
+modern-convenience remake of *Times of Lore* built on the **Amiga
+version** (1988): its graphics, world, maps and game data. From the later
+NES version only the **quality-of-life improvements** are taken (see
+[docs/nes-qol.md](docs/nes-qol.md)). Written in Rust with SDL2; Linux
 (AppImage) comes first.
 
 This is an independent, unofficial project, not affiliated with or endorsed
 by Origin Systems, Electronic Arts, Toho, or the rights holders of *Times
-of Lore*. You must supply your own legally obtained game files (the Amiga disk
-image, and the NES ROM). **No ROM, Amiga
-files, or data or graphics extracted from them are included in this
+of Lore*. You must supply your own legally obtained Amiga game files (the
+disk image, or an installed copy such as a WHDLoad folder). **No game
+files, or data or graphics extracted from them, are included in this
 repository or in any download.**
 
 ## Goals
 
-A faithful re-creation of the NES game's world, maps and content, with the
-conveniences a modern player expects:
+A faithful re-creation of the Amiga game, with the conveniences a modern
+player expects:
 
 - **Save anywhere**: multiple save slots at any time, plus quick save/load.
 - **Remappable controls**: keyboard and gamepad, fully rebindable.
 - **Scaling and filters**: integer scaling, fullscreen, optional smoothing
   or CRT-style filters.
-- **Quality-of-life**: message log, optional automap, adjustable text speed.
-- **Widescreen** (later): show more of the world where the original showed a
-  fixed 256x240 view.
-- **Amiga graphics as the main look**: pictures, sprites and wall tiles
-  from your own Amiga disk image (ADF) or WHDLoad folder, see
-  [docs/amiga-notes.md](docs/amiga-notes.md). The NES tiles stay as a
-  fallback and as a reference for matching NES tiles to Amiga art.
+- **Quality-of-life from the NES version**, picked from
+  [docs/nes-qol.md](docs/nes-qol.md).
+- **Widescreen** (later).
 
-See [ROADMAP.md](ROADMAP.md) for the plan.
+See [ROADMAP.md](ROADMAP.md) for the plan and
+[docs/amiga-notes.md](docs/amiga-notes.md) for the Amiga file formats.
 
-## What works now (milestone 1)
+## What works now
 
-- **iNES / NES 2.0 header parser** and **ROM verification** against the
-  known *Times of Lore (USA)* dump (CRC32 and SHA-1, whole file and PRG).
-- **CHR tile extraction**: the cartridge has CHR-RAM, so the tiles are
-  stored compressed in PRG-ROM. The decompressor was re-implemented from
-  the game's own code (see [docs/rom-notes.md](docs/rom-notes.md)). It finds
-  22 tile sheets (664 blocks of 4 tiles) and the 16 palette sets.
-- **`tolview`**, an SDL2 tile-sheet viewer: shows a sheet with one of the
-  game's palettes, with keyboard navigation and PNG screenshots.
 - **`tol-amiga`**, a reader for the Amiga release: AmigaDOS OFS floppy
-  images (ADF), the ByteKiller decompressor used by all compressed Amiga
-  data files, and decoders for the 320x200 pictures, the 32x32 sprite cells
-  and the 16x16 wall tiles. It also reads a folder of Amiga files (for
-  example a WHDLoad install).
-- **`tolview --amiga`**, a browser for the Amiga graphics: file list with
-  compression status, pictures, sprite cells and wall tiles.
-- **NES overworld decoded**: the 4-level map tree, metatiles, palettes and
-  collision flags in PRG bank 2 (see [docs/rom-notes.md](docs/rom-notes.md)).
-- **`tol`, the overworld prototype**: walk the Amiga outdoor world with the
-  Amiga player sprites, smooth scrolling and a player-centred camera,
-  keyboard or gamepad, integer scaling. With the NES ROM, Tab also shows
-  the NES world drawn with Amiga tiles (NES collision) and with the NES
-  tiles. Why there are two maps: [docs/overworld.md](docs/overworld.md).
+  images (ADF) or a folder of installed files, the ByteKiller
+  decompressor, pictures, 32x32 sprite cells, 16x16 wall tiles, the 8x8
+  map tiles, the outdoor world, the building/dungeon maps, the tile
+  attribute table (collision) and the font.
+- **`tol`**, the game prototype: walk the Amiga outdoor world with the
+  Amiga player sprites, smooth scrolling, a player-centred camera,
+  keyboard or gamepad, integer scaling, collision from the Amiga tile
+  attributes.
+- **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
+
+**Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
+(NES ROM parser, CHR decompressor, NES overworld decoder, see
+[docs/rom-notes.md](docs/rom-notes.md)) are from the project's first
+direction. They are kept as reference tooling and are not used by `tol`.
 
 ## Running
 
@@ -66,16 +56,15 @@ Get the Linux x86-64 AppImage from the
 
 ```sh
 chmod +x times-of-lore-remake-*.AppImage
-./times-of-lore-remake-*.AppImage --amiga "/path/to/Times of Lore.adf" \
-    --rom "/path/to/Times of Lore (USA).nes"
-./times-of-lore-remake-*.AppImage tolview --help     # the asset viewer
+./times-of-lore-remake-*.AppImage --amiga "/path/to/Times of Lore.adf"
+./times-of-lore-remake-*.AppImage --amiga /path/to/TimesOfLore     # WHDLoad install
+./times-of-lore-remake-*.AppImage tolview --amiga                  # the asset viewer
 ```
 
-The AppImage starts `tol`. The Amiga disk image is required; the NES ROM is
-optional and adds the NES layouts. Without paths, the files are looked
-for in `$TOL_AMIGA` / `$TOL_ROM`, `~/.local/share/times-of-lore-remake/`
-(the ADF in its `amiga/` subfolder), the folder holding the program or
-AppImage, and the current folder.
+The AppImage starts `tol`. Without `--amiga`, the files are looked for in
+`$TOL_AMIGA`, `~/.local/share/times-of-lore-remake/amiga/`, the folder
+holding the program or AppImage, and the current folder (a `.adf` file, or
+a folder containing the game files).
 
 Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
 SDL2 is bundled. If FUSE is unavailable, run with
@@ -86,7 +75,6 @@ SDL2 is bundled. If FUSE is unavailable, run with
 | Key | Action |
 | --- | --- |
 | Arrows / WASD / gamepad d-pad or left stick | walk (8 directions) |
-| Tab / gamepad Back | next layout: Amiga world, NES world with Amiga tiles, NES world with NES tiles |
 | 1 2 3 | player character (the three Amiga sprite sets) |
 | C | collision on / off |
 | F1 | show blocked ground |
@@ -94,8 +82,7 @@ SDL2 is bundled. If FUSE is unavailable, run with
 | Esc | quit |
 
 ```text
-tol [--amiga ADF|FOLDER] [--rom ROM.nes] [--layout amiga|nes|nes-original]
-    [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
+tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
     [--screenshot FILE [--walk DX,DY --frames N]] [--info] [--version]
 ```
 
@@ -104,15 +91,16 @@ tol [--amiga ADF|FOLDER] [--rom ROM.nes] [--layout amiga|nes|nes-original]
 
 ### `tolview`
 
-`tolview` (also `tol tolview` or `AppImage tolview`) browses the NES tile
-sheets and the Amiga graphics. Without a path, it looks for the ROM in this order:
+`tolview` (also `tol tolview` or `AppImage tolview`) browses the Amiga
+graphics (`--amiga`, see "Amiga graphics" below) and, as legacy reference
+tooling, the NES tile sheets. Without a path, NES mode looks for the ROM in this order:
 
 1. `$TOL_ROM` (a file or a folder)
 2. `$XDG_DATA_HOME/times-of-lore-remake/` (default `~/.local/share/times-of-lore-remake/`)
 3. the folder holding the program or AppImage
 4. the current folder
 
-### Keys
+NES-mode keys:
 
 | Key | Action |
 | --- | --- |
@@ -156,11 +144,11 @@ Needs Rust (1.75 or newer) and SDL2 development files
 
 ```sh
 cargo build --release --locked
-./target/release/tol --amiga "/path/to/Times of Lore.adf" --rom "/path/to/Times of Lore (USA).nes"
-./target/release/tolview "/path/to/Times of Lore (USA).nes"
+./target/release/tol --amiga "/path/to/Times of Lore.adf"
 
-cargo test --workspace --locked                                   # no ROM needed
-TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # plus ROM checks
+cargo test --workspace --locked              # no game files needed
+TOL_AMIGA=/path/to/disk.adf cargo test --workspace   # plus Amiga data checks
+TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # legacy NES checks
 ```
 
 Build the AppImage (downloads linuxdeploy if needed):
@@ -188,10 +176,11 @@ The analysed ADF: CRC32 `4A34DD3A`, SHA-1
 `bae9edfd7fdfd92cde861b64d4a2d13ace130d59` (AmigaDOS OFS, volume "Times of
 Lore").
 
-## Which ROM?
+## Legacy: which NES ROM?
 
-The base is the **NES (USA) release**, *Times of Lore (USA)* (NES-5T-USA,
-Toho, 1991). `tolview --info` prints its header and hashes:
+Only needed for the legacy NES tooling (`tol-rom`, `tolview` NES mode).
+It was analysed with *Times of Lore (USA)* (NES-5T-USA, Toho, 1991).
+`tolview --info` prints its header and hashes:
 
 | | CRC32 | SHA-1 |
 | --- | --- | --- |
@@ -208,7 +197,7 @@ original-game screenshots to this repository or its issues.
 
 *Times of Lore* and its assets are the property of their respective rights
 holders. This project contains only original code that reads the user's own
-copy of the game at runtime. Do not distribute the ROM or extracted assets.
+copy of the game at runtime. Do not distribute the game files or extracted assets.
 
 ## License
 

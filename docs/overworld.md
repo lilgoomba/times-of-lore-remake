@@ -1,4 +1,10 @@
-# The overworld: NES map vs Amiga map, and how `tol` draws it
+# The overworld: NES map vs Amiga map (historical)
+
+> **Status (2026-12-04): superseded.** The project now uses the Amiga
+> version for everything, and `tol` draws only the Amiga world with Amiga
+> collision. The NES layouts and the terrain translation described below
+> were removed from `tol`; this page is kept as the record of the
+> comparison.
 
 The remake wants the **Amiga graphics** with the **NES playstyle**. For the
 overworld that raises one question: are the two versions' maps the same
@@ -53,7 +59,7 @@ So no exact transform from NES coordinates to Amiga coordinates exists.
    new art built from extracted tiles, which cannot be shipped and is a
    large manual job.
 
-## What `tol` does
+## What `tol` did (removed)
 
 `tol` implements 1 and 2 side by side, plus the raw NES map for
 reference. Tab cycles through them:

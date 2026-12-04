@@ -221,7 +221,6 @@ dependencies = [
  "png",
  "sdl2",
  "tol-amiga",
- "tol-rom",
 ]
 
 [[package]]
