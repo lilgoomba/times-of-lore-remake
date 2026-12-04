@@ -1,0 +1,21 @@
+[package]
+name = "tol"
+description = "Unofficial Times of Lore remake: scrolling overworld prototype (Amiga graphics, NES gameplay), reading your own game files at runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tol"
+path = "src/main.rs"
+
+[dependencies]
+tol-rom = { path = "../tol-rom" }
+tol-amiga = { path = "../tol-amiga" }
+sdl2 = "0.37"
+png = "0.17"
+
+[features]
+bundled = ["sdl2/bundled", "sdl2/static-link"]
