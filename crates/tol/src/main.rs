@@ -8,10 +8,13 @@ mod game;
 mod romfont;
 mod world;
 
-use game::{camera, integer_scale, nearest_free, Facing, Input, Player, VIEW_H, VIEW_W};
+use game::{
+    camera, integer_scale, nearest_free, Facing, Free, Input, Player, Terrain, VIEW_H, VIEW_W,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use world::{Frame, Overworld};
+use tol_amiga::maps::Attr;
+use world::{Frame, Inside, Overworld};
 
 const HELP: &str = "\
 tol - Times of Lore remake: overworld prototype
@@ -29,6 +32,7 @@ OPTIONS:
     --free                Ignore collision (walk anywhere)
     --show-collision      Mark blocked ground in red
     --info                Print what was found, then exit (2 if files missing)
+    --buildings           List the buildings placed on the world and their doors
     --screenshot <file>   Render one frame to a PNG and exit (no window)
     --walk <dx,dy>        With --screenshot: walk this way first...
     --frames <n>          ...for n ticks (50 per second)
@@ -60,6 +64,7 @@ struct Args {
     walk: Input,
     frames: u32,
     dump_sprites: Option<PathBuf>,
+    buildings: bool,
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -119,6 +124,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             }
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
+            "--buildings" => a.buildings = true,
             other => return Err(format!("unknown option {other:?}")),
         }
     }
@@ -165,13 +171,91 @@ fn load(args: &Args) -> Loaded {
     }
 }
 
-/// Default start position (feet, world pixels): the road south of a
-/// castle gate. Searched outwards for a free spot.
+/// Default start position (body centre, world pixels): the road south
+/// of a castle gate, near a row of houses. Searched outwards for a free
+/// spot.
 const DEFAULT_START: (i64, i64) = (5300, 4900);
+/// How long a message stays on screen, in ticks.
+const MESSAGE_TICKS: u32 = 150;
+
+/// Where the player is, besides the position: outdoors or in a building.
+#[derive(Debug, Clone, Default)]
+struct State {
+    inside: Option<Inside>,
+    message: Option<(String, u32)>,
+}
+
+impl State {
+    fn say(&mut self, m: impl Into<String>) {
+        self.message = Some((m.into(), MESSAGE_TICKS));
+    }
+}
+
+/// The world as the player's [`Terrain`], applying the door and stairs
+/// rules of `AM-GAME` to `state`.
+struct WorldTerrain<'a> {
+    world: &'a Overworld,
+    state: &'a mut State,
+}
+
+impl Terrain for WorldTerrain<'_> {
+    fn attr(&self, tx: i64, ty: i64) -> u8 {
+        self.world.attr(tx, ty, self.state.inside)
+    }
+
+    fn trigger(&mut self, attr: Attr, tx: i64, ty: i64) -> bool {
+        let w = self.world;
+        match attr {
+            Attr::Door => {
+                // $7718: the door belongs to the placement that contains it.
+                let Some(i) = w.placement_at(tx, ty) else {
+                    self.state.say("This way is not open yet.");
+                    return false;
+                };
+                let piece = w.placements.list[i].piece;
+                if let Some(item) = w.placements.lock_item[piece] {
+                    self.state
+                        .say(format!("The door is locked (needs item {item:#04x})."));
+                    return false;
+                }
+                let layer = w.placements.entry_layer[piece] as usize;
+                if self.state.inside.map(|s| s.placement) != Some(i) {
+                    self.state.say("You enter.");
+                }
+                self.state.inside = Some(Inside {
+                    placement: i,
+                    layer: layer.min(w.layers(i).saturating_sub(1)),
+                });
+                true
+            }
+            Attr::StairsUp | Attr::StairsDown => {
+                let Some(ins) = self.state.inside else {
+                    // Outdoors these lead to other areas; not handled yet.
+                    return true;
+                };
+                // The game keeps floor = layer ^ 3 and adds or subtracts 1.
+                let floor = (ins.layer ^ 3) as i64 + if attr == Attr::StairsUp { 1 } else { -1 };
+                let layer = (floor ^ 3) as usize;
+                if floor < 0 || layer >= w.layers(ins.placement) {
+                    return false;
+                }
+                self.state.inside = Some(Inside { layer, ..ins });
+                self.state.say(if attr == Attr::StairsUp {
+                    "You take the stairs up."
+                } else {
+                    "You take the stairs down."
+                });
+                true
+            }
+            _ => true,
+        }
+    }
+}
 
 struct Game {
     world: Overworld,
     player: Player,
+    state: State,
     character: usize,
     collision: bool,
     show_collision: bool,
@@ -180,11 +264,21 @@ struct Game {
 impl Game {
     fn new(world: Overworld, args: &Args) -> Game {
         let (x, y) = args.pos.unwrap_or(DEFAULT_START);
-        let free = nearest_free(x, y, 2048, &|px, py| world.walkable(px, py));
+        let mut state = State::default();
+        let free = nearest_free(
+            x,
+            y,
+            256,
+            &WorldTerrain {
+                world: &world,
+                state: &mut state,
+            },
+        );
         let (x, y) = free.unwrap_or((x, y));
         Game {
             world,
             player: Player::new(x, y),
+            state,
             character: args.character,
             collision: !args.free,
             show_collision: args.show_collision,
@@ -192,53 +286,107 @@ impl Game {
     }
 
     fn tick(&mut self, input: Input) {
-        let (w, collision) = (&self.world, self.collision);
-        self.player
-            .step(input, &|x, y| !collision || w.walkable(x, y));
+        if self.collision {
+            let mut t = WorldTerrain {
+                world: &self.world,
+                state: &mut self.state,
+            };
+            self.player.step(input, &mut t);
+        } else {
+            self.player.step(input, &mut Free);
+        }
+        // Once no tile of the body is in the building's area, the outdoor
+        // view returns. (The game uses a timer and the attribute-5 tiles
+        // instead; see docs/amiga-notes.md.)
+        if let Some(ins) = self.state.inside {
+            let (tx, ty) = self.player.tile();
+            let overlaps = (-1..=1).any(|dy| {
+                (-1..=1).any(|dx| self.world.placement_at(tx + dx, ty + dy) == Some(ins.placement))
+            });
+            if !overlaps {
+                self.state.inside = None;
+                self.state.say("You leave.");
+            }
+        }
+        if let Some((_, t)) = &mut self.state.message {
+            *t = t.saturating_sub(1);
+            if *t == 0 {
+                self.state.message = None;
+            }
+        }
     }
 
     fn draw(&mut self, f: &mut Frame) {
         let p = self.player;
+        let inside = self.state.inside;
         let (ww, wh) = self.world.size();
-        let (cx, cy) = camera(p.x, p.y - 12, ww as i64, wh as i64, f.w as i64, f.h as i64);
-        self.world.render(cx, cy, f);
+        let (cx, cy) = camera(p.x, p.y, ww as i64, wh as i64, f.w as i64, f.h as i64);
+        self.world.render(cx, cy, inside, f);
         if self.show_collision {
             self.draw_collision(f, cx, cy);
         }
+        let (_, ty) = p.tile();
+        let body_bottom = (ty + 2) * game::TILE_PX;
         if let Some(cells) = self.world.players.get(self.character) {
             let (idx, mirror) = sprite_cell(p.facing, p.walk);
             if let Some(s) = cells.get(idx.min(cells.len().saturating_sub(1))) {
                 let sx = p.x - cx - s.w as i64 / 2;
-                let sy = p.y - cy - s.bottom() as i64;
+                let sy = body_bottom - cy - s.bottom() as i64;
                 self.world.draw_sprite(f, s, sx, sy, mirror);
             }
         } else {
-            // No sprite file: a marker at the feet.
             f.fill_rect(
                 (p.x - cx - 4).max(0) as usize,
-                (p.y - cy - 8).max(0) as usize,
+                (p.y - cy - 4).max(0) as usize,
                 8,
                 8,
                 [255, 255, 0],
             );
         }
         f.fill_rect(0, 0, f.w, 9, [0, 0, 0]);
+        let place = match inside {
+            Some(ins) => {
+                let pl = self.world.placements.list[ins.placement];
+                format!(
+                    "building {} (piece {}) layer {}",
+                    pl.slot, pl.piece, ins.layer
+                )
+            }
+            None => "outdoors".into(),
+        };
+        let (tx, ty) = p.tile();
         let hud = format!(
-            "{},{}{}",
-            p.x,
-            p.y,
+            "{tx},{ty}  {place}{}",
             if self.collision { "" } else { "  FREE" }
         );
         f.text(2, 1, &hud, [255, 255, 255]);
+        if let Some((m, _)) = &self.state.message {
+            let y = f.h - 10;
+            f.fill_rect(0, y - 1, f.w, 10, [0, 0, 0]);
+            f.text(2, y, m, [255, 230, 150]);
+        }
     }
 
+    /// Marks tiles that are not open ground: red = blocked, yellow =
+    /// door, cyan = stairs, magenta = exit marker.
     fn draw_collision(&self, f: &mut Frame, cx: i64, cy: i64) {
         for y in 0..f.h {
             for x in 0..f.w {
                 let (wx, wy) = (cx + x as i64, cy + y as i64);
-                if (wx + wy) % 4 == 0 && !self.world.walkable(wx, wy) {
-                    f.put(x, y, [255, 0, 0]);
+                if (wx + wy) % 4 != 0 {
+                    continue;
                 }
+                let a = self
+                    .world
+                    .attr(wx.div_euclid(8), wy.div_euclid(8), self.state.inside);
+                let c = match Attr::from_value(a) {
+                    Attr::Open => continue,
+                    Attr::Blocked => [255, 0, 0],
+                    Attr::Door => [255, 255, 0],
+                    Attr::StairsUp | Attr::StairsDown => [0, 255, 255],
+                    Attr::Exit => [255, 0, 255],
+                };
+                f.put(x, y, c);
             }
         }
     }
@@ -345,6 +493,15 @@ fn main() -> ExitCode {
             None => ExitCode::from(2),
         };
     }
+    if args.buildings {
+        return match &world {
+            Some(w) => {
+                list_buildings(w);
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::from(2),
+        };
+    }
     let mut game = world.map(|w| Game::new(w, &args));
     if let Some(out) = &args.screenshot {
         let frame = match &mut game {
@@ -382,6 +539,37 @@ fn main() -> ExitCode {
             eprintln!("tol: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// Prints each placement with its size and the door tiles of its outside
+/// view (tile coordinates; `--pos` takes pixels = tiles * 8 + 4).
+fn list_buildings(w: &Overworld) {
+    println!("slot piece  x    y    w   h  layers entry lock  doors");
+    for (i, p) in w.placements.list.iter().enumerate() {
+        let (pw, ph) = w.placement_size(i);
+        let mut doors = Vec::new();
+        for ty in p.y..p.y + ph {
+            for tx in p.x..p.x + pw {
+                if Attr::from_value(w.attr(tx as i64, ty as i64, None)) == Attr::Door {
+                    doors.push(format!("{tx},{ty}"));
+                }
+            }
+        }
+        let lock = w.placements.lock_item[p.piece].map_or("-".to_string(), |v| format!("{v:#04x}"));
+        println!(
+            "{:4} {:5} {:4} {:4} {:3} {:3} {:6} {:5} {:5} {}",
+            p.slot,
+            p.piece,
+            p.x,
+            p.y,
+            pw,
+            ph,
+            w.layers(i),
+            w.placements.entry_layer[p.piece],
+            lock,
+            doors.join(" ")
+        );
     }
 }
 

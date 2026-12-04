@@ -1,9 +1,14 @@
-//! The Amiga outdoor world: map tiles, collision and the player sprites,
-//! all read from the user's Amiga files (`ALLDATA.CRN`, `CHARACT*.ST`).
+//! The Amiga world: the outdoor map with the buildings and dungeons (map
+//! pieces) placed on it, tile attributes and the player sprites, all read
+//! from the user's Amiga files (`ALLDATA.CRN`, `AM-GAME`, `CHARACT*.ST`).
 
 use tol_amiga::bytekiller::decompress;
 use tol_amiga::graphics::{game_palette, sprite_cell_count};
-use tol_amiga::maps::{tile_attributes, world_tile_index, MapTiles, ATTR_SOLID};
+use tol_amiga::maps::{
+    block_tiles, interior_tile_attributes, map_pieces, tile_attributes, world_tile_index, MapPiece,
+    MapTiles,
+};
+use tol_amiga::program::{Placement, Placements};
 use tol_amiga::source::AmigaSource;
 
 /// Size of an 8x8 map tile in pixels.
@@ -87,12 +92,43 @@ impl Sprite {
     }
 }
 
+/// The building the player is in: an index into [`Overworld::placements`]
+/// and the layer of its map piece that is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inside {
+    pub placement: usize,
+    pub layer: usize,
+}
+
+type Rgb8x8 = [[u8; 3]; 64];
+
+fn rgb_tiles(tiles: &[tol_amiga::graphics::IndexedImage]) -> Vec<Rgb8x8> {
+    let pal = game_palette();
+    tiles
+        .iter()
+        .map(|t| {
+            let mut px = [[0u8; 3]; 64];
+            for (d, s) in px.iter_mut().zip(&t.px) {
+                *d = pal[*s as usize & 15];
+            }
+            px
+        })
+        .collect()
+}
+
 pub struct Overworld {
-    /// Amiga 8x8 map tiles, bank A (outdoor), as RGB.
-    tiles_a: Vec<[[u8; 3]; 64]>,
-    /// Per-tile attribute table (bit 0 = solid).
-    attr: [u8; 256],
+    /// 8x8 map tiles, bank A and bank B, as RGB.
+    tiles_a: Vec<Rgb8x8>,
+    tiles_b: Vec<Rgb8x8>,
+    /// Tile attribute tables outdoors and inside buildings.
+    attr_out: [u8; 256],
+    attr_in: [u8; 256],
     alldata: Vec<u8>,
+    pieces: Vec<MapPiece>,
+    /// Block table: 16 tile indices per 4x4-tile block.
+    blocks: Vec<[u8; 16]>,
+    /// Buildings and dungeons placed on the world (from `AM-GAME`).
+    pub placements: Placements,
     /// Sprite cells of the player characters (`CHARACT0-2.ST`).
     pub players: Vec<Vec<Sprite>>,
 }
@@ -102,19 +138,19 @@ impl Overworld {
         let raw = amiga.read("ALLDATA.CRN")?;
         let alldata = decompress(raw).map_err(|e| format!("ALLDATA.CRN: {e}"))?;
         let tiles = MapTiles::load(&alldata)?;
-        let pal = game_palette();
-        let tiles_a = tiles
-            .a
+        let prog = decompress(amiga.read("AM-GAME")?).map_err(|e| format!("AM-GAME: {e}"))?;
+        let placements = Placements::from_program(&prog)?;
+        let pieces = map_pieces(&alldata)?;
+        let nblocks = pieces
             .iter()
-            .map(|t| {
-                let mut px = [[0u8; 3]; 64];
-                for (d, s) in px.iter_mut().zip(&t.px) {
-                    *d = pal[*s as usize & 15];
-                }
-                px
-            })
-            .collect();
-        let attr = tile_attributes(&alldata)?;
+            .flat_map(|p| p.layers.iter().flatten())
+            .map(|&b| b as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let blocks = (0..nblocks)
+            .map(|b| block_tiles(&alldata, b))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pal = game_palette();
         let mut players = Vec::new();
         for n in 0..3 {
             let Ok(d) = amiga.read(&format!("CHARACT{n}.ST")) else {
@@ -136,9 +172,14 @@ impl Overworld {
             }
         }
         Ok(Overworld {
-            tiles_a,
-            attr,
+            tiles_a: rgb_tiles(&tiles.a),
+            tiles_b: rgb_tiles(&tiles.b),
+            attr_out: tile_attributes(&alldata)?,
+            attr_in: interior_tile_attributes(&alldata)?,
             alldata,
+            pieces,
+            blocks,
+            placements,
             players,
         })
     }
@@ -151,17 +192,80 @@ impl Overworld {
         )
     }
 
+    fn piece(&self, p: &Placement) -> Option<&MapPiece> {
+        self.pieces.get(p.piece)
+    }
+
+    /// Size of a placement in tiles.
+    pub fn placement_size(&self, i: usize) -> (usize, usize) {
+        self.placements
+            .list
+            .get(i)
+            .and_then(|p| self.piece(p))
+            .map_or((0, 0), |pc| (pc.width * 4, pc.height * 4))
+    }
+
+    /// Placement (index into `placements.list`) covering tile (tx, ty).
+    pub fn placement_at(&self, tx: i64, ty: i64) -> Option<usize> {
+        if tx < 0 || ty < 0 {
+            return None;
+        }
+        let (tx, ty) = (tx as usize, ty as usize);
+        self.placements.list.iter().position(|p| {
+            self.piece(p).is_some_and(|pc| {
+                tx >= p.x && ty >= p.y && tx < p.x + pc.width * 4 && ty < p.y + pc.height * 4
+            })
+        })
+    }
+
+    /// Number of layers of the piece of placement `i`.
+    pub fn layers(&self, i: usize) -> usize {
+        self.placements
+            .list
+            .get(i)
+            .and_then(|p| self.piece(p))
+            .map_or(0, |pc| pc.layers.len())
+    }
+
     /// Map tile at tile coordinates, or `None` outside the playable world.
-    pub fn tile(&self, tx: i64, ty: i64) -> Option<u8> {
+    /// Inside a placement the tile comes from its map piece: layer 0 (the
+    /// outside view, roofs) unless it is the building the player is in.
+    pub fn tile(&self, tx: i64, ty: i64, inside: Option<Inside>) -> Option<u8> {
         let (w, h) = self.size();
         if tx < 0 || ty < 0 || tx >= (w / TILE) as i64 || ty >= (h / TILE) as i64 {
             return None;
         }
+        if let Some(i) = self.placement_at(tx, ty) {
+            let p = &self.placements.list[i];
+            let pc = self.piece(p)?;
+            let layer = match inside {
+                Some(ins) if ins.placement == i => ins.layer.min(pc.layers.len() - 1),
+                _ => 0,
+            };
+            let (lx, ly) = (tx as usize - p.x, ty as usize - p.y);
+            let b = *pc.layers[layer].get((ly / 4) * pc.width + lx / 4)? as usize;
+            return self.blocks.get(b).map(|blk| blk[(ly % 4) * 4 + lx % 4]);
+        }
         world_tile_index(&self.alldata, tx as usize, ty as usize).ok()
     }
 
-    fn draw_tile(&self, f: &mut Frame, t: u8, x: i64, y: i64) {
-        let Some(px) = self.tiles_a.get(t as usize) else {
+    /// Attribute of the tile at (tx, ty); off the map counts as blocked.
+    pub fn attr(&self, tx: i64, ty: i64, inside: Option<Inside>) -> u8 {
+        let table = if inside.is_some() {
+            &self.attr_in
+        } else {
+            &self.attr_out
+        };
+        self.tile(tx, ty, inside).map_or(1, |t| table[t as usize])
+    }
+
+    fn draw_tile(&self, f: &mut Frame, t: u8, x: i64, y: i64, inside: bool) {
+        // Inside, tiles 64-127 come from bank B (the game swaps them in).
+        let px = match t {
+            64..=127 if inside => self.tiles_b.get(t as usize - 64),
+            _ => self.tiles_a.get(t as usize),
+        };
+        let Some(px) = px else {
             return;
         };
         for ty in 0..8i64 {
@@ -182,7 +286,7 @@ impl Overworld {
 
     /// Draws the world so that world pixel (cam_x, cam_y) is at the
     /// top-left corner of `f`.
-    pub fn render(&self, cam_x: i64, cam_y: i64, f: &mut Frame) {
+    pub fn render(&self, cam_x: i64, cam_y: i64, inside: Option<Inside>, f: &mut Frame) {
         f.px.fill(0);
         let tx0 = cam_x.div_euclid(8);
         let ty0 = cam_y.div_euclid(8);
@@ -190,19 +294,10 @@ impl Overworld {
         let oy = cam_y - ty0 * 8;
         for row in 0..=(f.h as i64 / 8 + 1) {
             for col in 0..=(f.w as i64 / 8 + 1) {
-                if let Some(t) = self.tile(tx0 + col, ty0 + row) {
-                    self.draw_tile(f, t, col * 8 - ox, row * 8 - oy);
+                if let Some(t) = self.tile(tx0 + col, ty0 + row, inside) {
+                    self.draw_tile(f, t, col * 8 - ox, row * 8 - oy, inside.is_some());
                 }
             }
-        }
-    }
-
-    /// Whether world pixel (x, y) is walkable: its 8x8 map tile does not
-    /// have the solid bit in the Amiga tile attribute table.
-    pub fn walkable(&self, x: i64, y: i64) -> bool {
-        match self.tile(x.div_euclid(8), y.div_euclid(8)) {
-            Some(t) => self.attr[t as usize] & ATTR_SOLID == 0,
-            None => false,
         }
     }
 

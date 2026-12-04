@@ -1,18 +1,23 @@
-//! Game logic that needs no game data: player movement with collision,
-//! and the camera. Units are world pixels; the game runs at a fixed 50
-//! ticks per second, like the PAL Amiga.
+//! Game logic that needs no game data: player movement with the Amiga
+//! game's tile collision rule, and the camera. Units are world pixels;
+//! the game runs at a fixed 50 ticks per second, like the PAL Amiga.
+
+use tol_amiga::maps::Attr;
 
 /// Logical screen size (the Amiga's low-resolution screen).
 pub const VIEW_W: usize = 320;
 pub const VIEW_H: usize = 200;
+
 /// Fixed update rate.
 pub const TICKS_PER_SECOND: u32 = 50;
 /// Walking speed in pixels per tick.
 pub const SPEED: i64 = 2;
-/// The player's collision box around the feet point (x, y): `FOOT_W`
-/// pixels wide, `FOOT_H` pixels tall, ending at y.
-pub const FOOT_W: i64 = 12;
-pub const FOOT_H: i64 = 6;
+/// The player's body is 3x3 map tiles (24x24 pixels) around the tile
+/// that contains its centre, as in `AM-GAME` (`$44D8` fills a 5x5 grid
+/// of attributes around the player; the move code tests the three
+/// tiles of the leading edge).
+/// Map tile size in pixels.
+pub const TILE_PX: i64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facing {
@@ -29,14 +34,46 @@ pub struct Input {
     pub dy: i32,
 }
 
+/// What the player walks on: the tile attributes, and the game's
+/// reaction to doors and stairs.
+pub trait Terrain {
+    /// Attribute value of the map tile at tile coordinates (tx, ty).
+    fn attr(&self, tx: i64, ty: i64) -> u8;
+    /// Called when the player moves onto a row of door or stairs tiles;
+    /// returns whether the move goes ahead.
+    fn trigger(&mut self, attr: Attr, tx: i64, ty: i64) -> bool;
+}
+
+/// Terrain without collision (`--free`).
+pub struct Free;
+
+impl Terrain for Free {
+    fn attr(&self, _: i64, _: i64) -> u8 {
+        0
+    }
+    fn trigger(&mut self, _: Attr, _: i64, _: i64) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Player {
-    /// Feet position in world pixels.
+    /// Centre of the body in world pixels.
     pub x: i64,
     pub y: i64,
     pub facing: Facing,
     /// Counts ticks while walking, for the walk animation.
     pub walk: u32,
+}
+
+/// The attribute shared by the three tiles at (tx, ty) + k * (sx, sy),
+/// k = -1..=1, ignoring bit 3; `None` if they differ (the game then
+/// blocks the move).
+fn row_attr(t: &impl Terrain, tx: i64, ty: i64, sx: i64, sy: i64) -> Option<u8> {
+    let v: Vec<u8> = (-1..=1)
+        .map(|k| t.attr(tx + k * sx, ty + k * sy) & !0x08)
+        .collect();
+    (v[0] == v[1] && v[1] == v[2]).then_some(v[1])
 }
 
 impl Player {
@@ -49,16 +86,50 @@ impl Player {
         }
     }
 
-    /// Whether the feet box at (x, y) only touches walkable ground.
-    pub fn fits(x: i64, y: i64, walkable: &impl Fn(i64, i64) -> bool) -> bool {
-        let (l, r) = (x - FOOT_W / 2, x + FOOT_W / 2 - 1);
-        let (t, b) = (y - FOOT_H, y - 1);
-        walkable(l, t) && walkable(r, t) && walkable(l, b) && walkable(r, b)
+    /// Tile containing the body centre.
+    pub fn tile(&self) -> (i64, i64) {
+        (self.x.div_euclid(TILE_PX), self.y.div_euclid(TILE_PX))
     }
 
-    /// One tick of movement. Each axis moves separately so the player
-    /// slides along walls. Returns true if the player moved.
-    pub fn step(&mut self, input: Input, walkable: &impl Fn(i64, i64) -> bool) -> bool {
+    /// Whether a body centred on tile (tx, ty) stands on open ground.
+    pub fn fits(tx: i64, ty: i64, t: &impl Terrain) -> bool {
+        (-1..=1)
+            .all(|dy| (-1..=1).all(|dx| Attr::from_value(t.attr(tx + dx, ty + dy)) == Attr::Open))
+    }
+
+    /// Moves one pixel along one axis. Crossing into a new tile column or
+    /// row checks the three tiles of the body's new leading edge: they
+    /// must share one attribute, which then decides (see [`Attr`]).
+    fn nudge(&mut self, dx: i64, dy: i64, t: &mut impl Terrain) -> bool {
+        let (ox, oy) = self.tile();
+        let (nx, ny) = (self.x + dx, self.y + dy);
+        let (tx, ty) = (nx.div_euclid(TILE_PX), ny.div_euclid(TILE_PX));
+        if (tx, ty) != (ox, oy) {
+            let edge = if dx != 0 {
+                row_attr(t, tx + dx, ty, 0, 1).map(|a| (a, tx + dx, ty))
+            } else {
+                row_attr(t, tx, ty + dy, 1, 0).map(|a| (a, tx, ty + dy))
+            };
+            let Some((a, ex, ey)) = edge else {
+                return false;
+            };
+            let ok = match Attr::from_value(a) {
+                Attr::Open | Attr::Exit => true,
+                Attr::Blocked => false,
+                a @ (Attr::Door | Attr::StairsUp | Attr::StairsDown) => t.trigger(a, ex, ey),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        self.x = nx;
+        self.y = ny;
+        true
+    }
+
+    /// One tick of movement, each axis separately. Returns true if the
+    /// player moved.
+    pub fn step(&mut self, input: Input, t: &mut impl Terrain) -> bool {
         let dx = input.dx.signum() as i64;
         let dy = input.dy.signum() as i64;
         if dx == 0 && dy == 0 {
@@ -76,12 +147,10 @@ impl Player {
         };
         let mut moved = false;
         for _ in 0..SPEED {
-            if dx != 0 && Self::fits(self.x + dx, self.y, walkable) {
-                self.x += dx;
+            if dx != 0 && self.nudge(dx, 0, t) {
                 moved = true;
             }
-            if dy != 0 && Self::fits(self.x, self.y + dy, walkable) {
-                self.y += dy;
+            if dy != 0 && self.nudge(0, dy, t) {
                 moved = true;
             }
         }
@@ -114,41 +183,31 @@ pub fn integer_scale(win_w: u32, win_h: u32, w: u32, h: u32) -> u32 {
     (win_w / w.max(1)).min(win_h / h.max(1)).max(1)
 }
 
-/// Nearest point to (x, y) where the player fits, searching outwards in
-/// 8-pixel rings up to `radius` pixels.
-pub fn nearest_free(
-    x: i64,
-    y: i64,
-    radius: i64,
-    walkable: &impl Fn(i64, i64) -> bool,
-) -> Option<(i64, i64)> {
-    if Player::fits(x, y, walkable) {
-        return Some((x, y));
-    }
-    let mut r = 8;
-    while r <= radius {
+/// Nearest tile centre to pixel (x, y) where the player's body stands
+/// on open ground, searching outwards up to `radius` tiles.
+pub fn nearest_free(x: i64, y: i64, radius: i64, t: &impl Terrain) -> Option<(i64, i64)> {
+    let (cx, cy) = (x.div_euclid(TILE_PX), y.div_euclid(TILE_PX));
+    let centre = |tx: i64, ty: i64| (tx * TILE_PX + TILE_PX / 2, ty * TILE_PX + TILE_PX / 2);
+    for r in 0..=radius {
         let mut best: Option<(i64, i64, i64)> = None;
-        let mut k = -r;
-        while k <= r {
-            for (px, py) in [
-                (x + k, y - r),
-                (x + k, y + r),
-                (x - r, y + k),
-                (x + r, y + k),
+        for k in -r..=r {
+            for (tx, ty) in [
+                (cx + k, cy - r),
+                (cx + k, cy + r),
+                (cx - r, cy + k),
+                (cx + r, cy + k),
             ] {
-                if Player::fits(px, py, walkable) {
-                    let d = (px - x).pow(2) + (py - y).pow(2);
+                if Player::fits(tx, ty, t) {
+                    let d = (tx - cx).pow(2) + (ty - cy).pow(2);
                     if best.map_or(true, |b| d < b.2) {
-                        best = Some((px, py, d));
+                        best = Some((tx, ty, d));
                     }
                 }
             }
-            k += 8;
         }
-        if let Some((px, py, _)) = best {
-            return Some((px, py));
+        if let Some((tx, ty, _)) = best {
+            return Some(centre(tx, ty));
         }
-        r += 8;
     }
     None
 }
@@ -157,41 +216,112 @@ pub fn nearest_free(
 mod tests {
     use super::*;
 
-    /// A 16-pixel grid world with a wall column at cells x == 5.
-    fn wall(x: i64, y: i64) -> bool {
-        x >= 0 && y >= 0 && x < 320 && y < 320 && x / 16 != 5
+    /// 40x40 tiles: a wall column at tx == 10, a door row at tx == 20
+    /// (ty 10..=12), open elsewhere, blocked outside.
+    struct Map {
+        doors: u32,
+        open_doors: bool,
+    }
+
+    impl Terrain for Map {
+        fn attr(&self, tx: i64, ty: i64) -> u8 {
+            if !(0..40).contains(&tx) || !(0..40).contains(&ty) || tx == 10 {
+                1
+            } else if tx == 20 && (10..=12).contains(&ty) {
+                2
+            } else if tx == 20 {
+                1
+            } else {
+                0
+            }
+        }
+        fn trigger(&mut self, a: Attr, _: i64, _: i64) -> bool {
+            assert_eq!(a, Attr::Door);
+            self.doors += 1;
+            self.open_doors
+        }
+    }
+
+    fn map() -> Map {
+        Map {
+            doors: 0,
+            open_doors: true,
+        }
     }
 
     #[test]
     fn walks_and_faces() {
-        let mut p = Player::new(40, 40);
-        assert!(p.step(Input { dx: 1, dy: 0 }, &wall));
-        assert_eq!((p.x, p.y, p.facing), (42, 40, Facing::Right));
-        assert!(p.step(Input { dx: 0, dy: -1 }, &wall));
-        assert_eq!((p.x, p.y, p.facing), (42, 38, Facing::Up));
-        assert!(!p.step(Input::default(), &wall));
+        let mut m = map();
+        let mut p = Player::new(44, 44);
+        assert!(p.step(Input { dx: 1, dy: 0 }, &mut m));
+        assert_eq!((p.x, p.y, p.facing), (46, 44, Facing::Right));
+        assert!(p.step(Input { dx: 0, dy: -1 }, &mut m));
+        assert_eq!((p.x, p.y, p.facing), (46, 42, Facing::Up));
+        assert!(!p.step(Input::default(), &mut m));
         assert_eq!(p.walk, 0);
     }
 
     #[test]
-    fn stops_at_walls_and_slides() {
-        let mut p = Player::new(60, 100);
-        for _ in 0..50 {
-            p.step(Input { dx: 1, dy: 1 }, &wall);
+    fn body_stops_two_tiles_before_a_wall() {
+        let mut m = map();
+        let mut p = Player::new(4 * 8 + 4, 100);
+        for _ in 0..100 {
+            p.step(Input { dx: 1, dy: 0 }, &mut m);
         }
-        // Wall starts at x = 80; the box's right edge is x + 5.
-        assert_eq!(p.x, 74);
-        assert_eq!(p.y, 200, "kept sliding down along the wall");
-        assert!(!p.step(Input { dx: 1, dy: 0 }, &wall));
+        // Wall at tile 10: the body (tiles tx-1..=tx+1) stops with tx = 8.
+        assert_eq!(p.tile().0, 8);
+        assert_eq!(p.x, 8 * 8 + 7);
     }
 
     #[test]
-    fn world_edges_block() {
-        let mut p = Player::new(8, 8);
-        for _ in 0..20 {
-            p.step(Input { dx: -1, dy: -1 }, &wall);
+    fn slides_along_walls_diagonally() {
+        let mut m = map();
+        let mut p = Player::new(60, 100);
+        for _ in 0..40 {
+            p.step(Input { dx: 1, dy: 1 }, &mut m);
         }
-        assert_eq!((p.x, p.y), (6, 6));
+        assert_eq!(p.tile().0, 8);
+        assert!(p.y > 150, "kept sliding down: {}", p.y);
+    }
+
+    #[test]
+    fn doors_need_the_whole_body_aligned() {
+        // Row ty = 11 lines the body (10..=12) up with the door.
+        let mut m = map();
+        let mut p = Player::new(16 * 8 + 4, 11 * 8 + 4);
+        for _ in 0..40 {
+            p.step(Input { dx: 1, dy: 0 }, &mut m);
+        }
+        assert!(m.doors > 0);
+        assert!(p.tile().0 >= 20, "walked through: {:?}", p.tile());
+        // One row lower, the edge mixes door and wall tiles: blocked.
+        let mut m = map();
+        let mut p = Player::new(16 * 8 + 4, 12 * 8 + 4);
+        for _ in 0..40 {
+            p.step(Input { dx: 1, dy: 0 }, &mut m);
+        }
+        assert_eq!(m.doors, 0);
+        assert_eq!(p.tile().0, 18);
+        // A refused door blocks.
+        let mut m = Map {
+            doors: 0,
+            open_doors: false,
+        };
+        let mut p = Player::new(16 * 8 + 4, 11 * 8 + 4);
+        for _ in 0..40 {
+            p.step(Input { dx: 1, dy: 0 }, &mut m);
+        }
+        assert!(m.doors > 0);
+        assert_eq!(p.tile().0, 18);
+    }
+
+    #[test]
+    fn free_mode_ignores_terrain() {
+        let mut p = Player::new(0, 0);
+        for _ in 0..10 {
+            p.step(Input { dx: -1, dy: -1 }, &mut Free);
+        }
+        assert_eq!((p.x, p.y), (-20, -20));
     }
 
     #[test]
@@ -212,9 +342,11 @@ mod tests {
 
     #[test]
     fn finds_free_spot() {
-        assert_eq!(nearest_free(40, 40, 64, &wall), Some((40, 40)));
-        let (x, _) = nearest_free(88, 100, 64, &wall).unwrap();
-        assert!(x <= 74 || x >= 102, "outside the wall: {x}");
-        assert_eq!(nearest_free(88, 100, 64, &|_, _| false), None);
+        let m = map();
+        assert_eq!(nearest_free(44, 44, 8, &m), Some((44, 44)));
+        let (x, _) = nearest_free(10 * 8, 100, 8, &m).unwrap();
+        let tx = x / 8;
+        assert!(tx <= 8 || tx >= 12, "outside the wall: {tx}");
+        assert_eq!(nearest_free(-500, -500, 3, &m), None);
     }
 }
