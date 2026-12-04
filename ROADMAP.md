@@ -37,18 +37,27 @@ against the originals running in emulators.
     (2x2 Amiga tiles per NES metatile)
 
 - [ ] **2. Map and data decoding (NES)**
-  - Overworld map storage (bank 2 looks like map data) and compression
-  - Town / dungeon maps, location table, collision flags
+  - [x] Overworld map: 4-level tree in bank 2 (top map, super-blocks,
+    blocks, metatiles), metatile palettes and collision flags
+  - Town / dungeon interiors (at the map edges), doors and their state,
+    location table, which tile sheet each area uses
   - Text: dialogue, messages, item and NPC names (ending text is plain ASCII)
 
 - [ ] **3. Rendering with Amiga art**
-  - Draw the NES map with Amiga tiles; Amiga screen frame (`TOL.PIC`),
-    icons and text
-  - Smooth scrolling, status / icon bar, message window
+  - [x] `tol` prototype: Amiga outdoor world with Amiga tiles, smooth
+    scrolling, player-centred camera, integer scaling
+    ([docs/overworld.md](docs/overworld.md))
+  - [x] NES map drawn with Amiga tiles (coarse, by terrain class)
+  - Edge-aware NES-to-Amiga translation, or a landmark warp that places
+    NES gameplay (towns, NPCs, items) on the Amiga map
+  - Amiga screen frame (`TOL.PIC`), icons and text
+  - Status / icon bar, message window
   - NES tiles as fallback when Amiga files are not supplied
 
 - [ ] **4. Movement and collision**
-  - Player movement, terrain passability, entrances to towns and dungeons
+  - [x] Player movement (8 directions, keyboard and gamepad), passability
+    from the NES metatile flags or the Amiga tile attributes
+  - Entrances to towns and dungeons
   - Day/night or time, hunger if present in the NES version
 
 - [ ] **5. NPCs and dialogue**

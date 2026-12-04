@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Times of Lore tile viewer (tolview)
-GenericName=Tile-sheet viewer
-Comment=Browse the tile graphics of your own Times of Lore (NES) ROM
-Exec=tolview
+Name=Times of Lore remake
+GenericName=Action role-playing game
+Comment=Unofficial Times of Lore remake (prototype); needs your own game files
+Exec=tol
 Icon=times-of-lore-remake
 Terminal=false
-Categories=Game;
-Keywords=times of lore;nes;retro;tiles;
+Categories=Game;RolePlaying;
+Keywords=times of lore;amiga;nes;retro;rpg;

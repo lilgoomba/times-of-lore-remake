@@ -53,12 +53,16 @@ jobs:
           if find build/squashfs-root -type f | grep -iE '\.(nes|fds|unf|unif|adf|adz|hdf|7z|lha|chr)$'; then
             echo "game data in the AppImage"; exit 1
           fi
-          ./build/squashfs-root/AppRun --version
-          # Without a ROM it shows the "no ROM" screen and exits 2.
-          if xvfb-run -a ./build/squashfs-root/AppRun --info 2>/dev/null; then
-            echo "expected exit 2 without a ROM"; exit 1
+          # AppRun starts tol, the game prototype; tolview ships beside it.
+          ./build/squashfs-root/AppRun --version | grep '^tol '
+          ./build/squashfs-root/AppRun tolview --version | grep '^tolview '
+          # Without game files --info reports what is missing and exits 2.
+          if ./build/squashfs-root/AppRun --info; then
+            echo "expected exit 2 without game files"; exit 1
           fi
+          # ...and the window shows the "missing files" screen until closed.
           SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software timeout 5 ./build/squashfs-root/AppRun || test $? -eq 124
+          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software timeout 5 ./build/squashfs-root/usr/bin/tolview || test $? -eq 124
       - uses: actions/upload-artifact@v4
         with:
           name: appimage

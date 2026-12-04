@@ -19,6 +19,7 @@ tol - Times of Lore remake: overworld prototype
 
 USAGE:
     tol [OPTIONS]
+    tol tolview [TOLVIEW OPTIONS]   Run the asset viewer (tolview --help)
 
 OPTIONS:
     --amiga <path>        Amiga disk image (.adf) or folder with the game files
@@ -367,8 +368,30 @@ fn print_info(l: &Loaded) {
     }
 }
 
+/// `tol tolview ARGS...` runs the asset viewer installed beside `tol`
+/// (how the AppImage, which starts `tol`, gives access to `tolview`).
+fn run_tolview(args: &[String]) -> ExitCode {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("tolview")));
+    let Some(exe) = exe.filter(|p| p.is_file()) else {
+        eprintln!("tol: tolview is not installed next to tol");
+        return ExitCode::from(1);
+    };
+    match std::process::Command::new(&exe).args(args).status() {
+        Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) => {
+            eprintln!("tol: {}: {e}", exe.display());
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("tolview") {
+        return run_tolview(&argv[1..]);
+    }
     let args = match parse_args(&argv) {
         Ok(Some(a)) => a,
         Ok(None) => return ExitCode::SUCCESS,

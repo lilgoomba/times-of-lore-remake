@@ -1,6 +1,7 @@
 # times-of-lore-remake
 
-**0.1.0-alpha.1: a viewer for the NES tiles and the Amiga graphics.** An
+**0.1.0-alpha.1: a walkable overworld prototype (`tol`) and an asset
+viewer (`tolview`).** An
 unofficial, modern-convenience remake of *Times of Lore*: the **graphics
 come from the Amiga version**, the **playstyle (gameplay, maps, logic and
 upgrades) from the NES (USA) version**. Written in Rust with SDL2; Linux
@@ -8,7 +9,8 @@ upgrades) from the NES (USA) version**. Written in Rust with SDL2; Linux
 
 This is an independent, unofficial project, not affiliated with or endorsed
 by Origin Systems, Electronic Arts, Toho, or the rights holders of *Times
-of Lore*. You must supply your own legally obtained ROM. **No ROM, Amiga
+of Lore*. You must supply your own legally obtained game files (the Amiga disk
+image, and the NES ROM). **No ROM, Amiga
 files, or data or graphics extracted from them are included in this
 repository or in any download.**
 
@@ -48,28 +50,67 @@ See [ROADMAP.md](ROADMAP.md) for the plan.
   example a WHDLoad install).
 - **`tolview --amiga`**, a browser for the Amiga graphics: file list with
   compression status, pictures, sprite cells and wall tiles.
+- **NES overworld decoded**: the 4-level map tree, metatiles, palettes and
+  collision flags in PRG bank 2 (see [docs/rom-notes.md](docs/rom-notes.md)).
+- **`tol`, the overworld prototype**: walk the Amiga outdoor world with the
+  Amiga player sprites, smooth scrolling and a player-centred camera,
+  keyboard or gamepad, integer scaling. With the NES ROM, Tab also shows
+  the NES world drawn with Amiga tiles (NES collision) and with the NES
+  tiles. Why there are two maps: [docs/overworld.md](docs/overworld.md).
 
 ## Running
 
 Get the Linux x86-64 AppImage from the
 [Actions artifacts](https://github.com/lilgoomba/times-of-lore-remake/actions)
-(or build it, see below), make it executable and run it with your ROM:
+(or build it, see below), make it executable and run it with your files:
 
 ```sh
 chmod +x times-of-lore-remake-*.AppImage
-./times-of-lore-remake-*.AppImage "/path/to/Times of Lore (USA).nes"
+./times-of-lore-remake-*.AppImage --amiga "/path/to/Times of Lore.adf" \
+    --rom "/path/to/Times of Lore (USA).nes"
+./times-of-lore-remake-*.AppImage tolview --help     # the asset viewer
 ```
 
-Without a path, `tolview` looks for a `.nes` file in this order:
+The AppImage starts `tol`. The Amiga disk image is required; the NES ROM is
+optional and adds the NES layouts. Without paths, the files are looked
+for in `$TOL_AMIGA` / `$TOL_ROM`, `~/.local/share/times-of-lore-remake/`
+(the ADF in its `amiga/` subfolder), the folder holding the program or
+AppImage, and the current folder.
+
+Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
+SDL2 is bundled. If FUSE is unavailable, run with
+`--appimage-extract-and-run`.
+
+### `tol` keys and options
+
+| Key | Action |
+| --- | --- |
+| Arrows / WASD / gamepad d-pad or left stick | walk (8 directions) |
+| Tab / gamepad Back | next layout: Amiga world, NES world with Amiga tiles, NES world with NES tiles |
+| 1 2 3 | player character (the three Amiga sprite sets) |
+| C | collision on / off |
+| F1 | show blocked ground |
+| F12 | save a PNG screenshot (`tol-NNN.png`) |
+| Esc | quit |
+
+```text
+tol [--amiga ADF|FOLDER] [--rom ROM.nes] [--layout amiga|nes|nes-original]
+    [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
+    [--screenshot FILE [--walk DX,DY --frames N]] [--info] [--version]
+```
+
+`--info` prints what was found and exits 2 if the Amiga files are missing.
+`--screenshot` renders one 320x200 frame (times `--scale`) without a window.
+
+### `tolview`
+
+`tolview` (also `tol tolview` or `AppImage tolview`) browses the NES tile
+sheets and the Amiga graphics. Without a path, it looks for the ROM in this order:
 
 1. `$TOL_ROM` (a file or a folder)
 2. `$XDG_DATA_HOME/times-of-lore-remake/` (default `~/.local/share/times-of-lore-remake/`)
 3. the folder holding the program or AppImage
 4. the current folder
-
-Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
-SDL2 is bundled. If FUSE is unavailable, run with
-`--appimage-extract-and-run`.
 
 ### Keys
 
@@ -115,6 +156,7 @@ Needs Rust (1.75 or newer) and SDL2 development files
 
 ```sh
 cargo build --release --locked
+./target/release/tol --amiga "/path/to/Times of Lore.adf" --rom "/path/to/Times of Lore (USA).nes"
 ./target/release/tolview "/path/to/Times of Lore (USA).nes"
 
 cargo test --workspace --locked                                   # no ROM needed

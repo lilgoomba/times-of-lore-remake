@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Builds times-of-lore-remake-<version>-x86_64.AppImage in build/: the
-# release build of tolview, SDL2 and its libraries (by linuxdeploy), our
-# icon and .desktop file. No game data: the player brings their own ROM.
+# release builds of tol (the main program, started by AppRun) and tolview
+# (the asset viewer, in usr/bin), SDL2 and its libraries (by linuxdeploy),
+# our icon and .desktop file. No game data: the player brings their own
+# Amiga disk image and NES ROM.
 # Built on Ubuntu 22.04 in CI so the AppImage runs on glibc 2.35 or newer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
 TARGET_DIR=${CARGO_TARGET_DIR:-target}
-cargo build --release --locked -p tolview
+cargo build --release --locked -p tol -p tolview
 
 mkdir -p build
 APPDIR=build/AppDir
@@ -34,6 +36,7 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 export LINUXDEPLOY_OUTPUT_VERSION="$VERSION"
 OUT="times-of-lore-remake-$VERSION-x86_64.AppImage"
 LDAI_OUTPUT="$OUT" OUTPUT="$OUT" "$LINUXDEPLOY" --appdir "$APPDIR" \
+    --executable "$TARGET_DIR/release/tol" \
     --executable "$TARGET_DIR/release/tolview" \
     --desktop-file packaging/times-of-lore-remake.desktop \
     --icon-file packaging/times-of-lore-remake.png \
