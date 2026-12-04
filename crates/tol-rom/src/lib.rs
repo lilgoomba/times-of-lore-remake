@@ -12,7 +12,9 @@ pub mod palette;
 pub mod rom_locator;
 
 pub mod verify;
+pub mod world;
 
 pub use chr::{TileSheet, TILE_BYTES};
 pub use ines::{Header, Rom};
 pub use verify::{identify, KnownRom, Verification};
+pub use world::NesWorld;

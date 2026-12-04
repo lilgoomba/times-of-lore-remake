@@ -54,3 +54,25 @@ fn tile_sheets_and_palettes_are_found() {
         assert!(p.0.iter().all(|&c| c < 0x40));
     }
 }
+
+#[test]
+fn overworld_map_decodes() {
+    let Some(rom) = rom() else { return };
+    if hashes(&rom).prg_crc32 != TOL_USA.prg_crc32 {
+        return;
+    }
+    let w = tol_rom::NesWorld::from_rom(&rom).unwrap();
+    let mut used = [false; 256];
+    let mut walk = 0usize;
+    for my in 0..tol_rom::world::WORLD_METATILES {
+        for mx in 0..tol_rom::world::WORLD_METATILES {
+            used[w.metatile_at(mx, my) as usize] = true;
+            walk += w.walkable(mx, my) as usize;
+        }
+    }
+    assert_eq!(used.iter().filter(|&&u| u).count(), 224);
+    assert!(walk > 100_000, "walkable metatiles: {walk}");
+    assert_eq!(w.towns.len(), tol_rom::world::TOWN_TABLE_LEN);
+    let img = tol_rom::world::render_world(&rom, &w, 0, 0, 4, 4).unwrap();
+    assert_eq!((img.width, img.height), (64, 64));
+}

@@ -45,7 +45,7 @@ and a few unidentified bytes at `$FFF0-$FFF5`.
 | --- | --- |
 | 0 | code (about 9 KiB), rest `$FF` |
 | 1 | palette table, graphics pointer tables, compressed tile blocks |
-| 2 | data that looks like map tile indices (low entropy, repeating); ending / intro text in plain ASCII at PRG `$B5D0` |
+| 2 | overworld map tables `$8000-$A9FF` (see "Overworld map"), map and collision code from `$AA00`, ending / intro text in plain ASCII at PRG `$B5D0` |
 | 3 | graphics pointer tables, compressed tile blocks |
 | 4 | graphics pointer tables, compressed tile blocks |
 | 5 | high-entropy data (compressed? music?), part `$FF` |
@@ -134,9 +134,72 @@ The NMI handler processes a command buffer at `$0300` (routines around
 high, then data. Command ranges select literal copies, fills, copies with
 PPU increment 32 (vertical) and a read-modify-write mode.
 
+## Overworld map
+
+The outdoor world (towns and the dungeon/interior screens included) is
+one map of **1024 x 1024 tiles** (8192 x 8192 pixels, 512 x 512 metatiles
+of 16 x 16 pixels). It is stored uncompressed in PRG bank 2 as a tree of
+four lookup levels. The reader is at `$CD53` in the fixed bank; it takes
+the tile position in `$19/$1A` (x) and `$1B/$1C` (y), i.e. the pixel
+position divided by 8 (`$CA6E`), and keeps the intermediate pointers in
+`$41-$49` so that the row/column walkers at `$CDDE` and `$CE12` can step
+along a row or column cheaply.
+
+| Level | CPU address | Size | Indexed by | Gives |
+| --- | --- | --- | --- | --- |
+| top map | `$8000-$83FF` | 32 x 32 bytes | `(y >> 5) * 32 + (x >> 5)` | super-block number S |
+| super-blocks | `$8400-$93FF` | 256 x 16 | `S*16 + ((y>>3)&3)*4 + ((x>>3)&3)` | block number B |
+| blocks | `$9400-$A3FF` | 256 x 16 | `B*16 + ((y>>1)&3)*4 + ((x>>1)&3)` | metatile number M |
+| metatiles | `$A400-$A7FF` | 256 x 4 | `M*4 + (y&1)*2 + (x&1)` | CHR tile number |
+| palettes | `$A800-$A8FF` | 256 | `M` | background sub-palette 0-3 (low 2 bits) |
+| flags | `$A900-$A9FF` | 256 | `M` | bit 0 walkable, bit 1 see below |
+
+(x, y in 8x8 tiles.) So a super-block covers 32 x 32 tiles (256 px, one
+"page" of the 16-bit pixel position), a block 8 x 8 tiles (64 px) and a
+metatile 2 x 2 tiles. Unlike the CHR blocks, metatile tiles are listed in
+row order (TL, TR, BL, BR). The map uses 224 of the 256 metatiles.
+
+The top map wraps (the code masks the coordinates). Besides the outdoor
+land, the same map holds the interiors: the dark-red areas at the left
+and right edges (towers, the dungeon levels, houses) are reached through
+doors; presumably a door just moves the player to another place in this one map (not traced yet).
+
+**Collision.** Bank 2 code at `$AA66-$AAB4` reads the metatiles under the
+player's feet (from a small buffer at `$037B-$0380`), looks each up in the
+flag table at `$A900` and tests bit 0 (`lda $A900,x / ror a`): set means
+walkable. Metatile `$0F` (plain grass, the most common one) is skipped
+by an explicit `cpx #$0F` and is always walkable. Bit 1 is set on open
+ground *and* on water, clear on trees, walls and roofs: it is probably
+"missiles and sight pass"; not confirmed.
+
+**Doors and changing tiles.** Before a looked-up metatile is used, bank 6
+`$82FD` checks it against 18 special metatiles (`$8371`); for those it
+compares the map position with a list of 31 positions (`$83A7/$83C6`)
+and, depending on a game-state bit (`$04DF`), replaces it with an
+"open" (`$8395`) or "closed" (`$8383`) metatile. This is probably how doors,
+gates and similar objects open. The movement code in the fixed bank at
+`$C3F5` also tests the current metatile against `$B8, $41, $43, $F9, $C3`
+(probably door/stairs triggers; not traced yet).
+
+**Tile sheets per area.** Background pattern table is CHR `$1000`. Tiles
+128-255 are always bank 1 set 0 (font and frame, loaded at boot into
+`$1800`). Tiles 0-127 are streamed in by bank 6 `$8713` / `$86F2` one block
+per frame when the camera moves to another area: bank 1 set 1 for the
+open country, set 2 or 3 in towns. The towns are given by a table of 41
+super-block corners at bank 6 `$8796` (x, y pairs, rounded camera
+position); set 2 is used if y < `$16`, set 3 otherwise. Bank 6 `$8682`
+similarly streams sprite sheets into CHR `$0000` from bank 3, chosen by
+the high nibble of a 32 x 32 table at bank 6 `$9D68` (one byte per
+super-block; probably also danger level / music).
+
+The crate implements all of this in `tol_rom::world` (`NesWorld`,
+`render_world`). The comparison with the Amiga world, and the rendering
+approach the remake takes, are in [overworld.md](overworld.md).
+
 ## Open questions
 
-- Which sheet is used for which area, characters and monsters (sprite
-  sheets), and how metatiles map to tiles.
-- Map storage (bank 2 and others) and its compression.
+- Which sheet is used for which characters and monsters (sprite sheets).
+- Flag bit 1 of the metatile table; the low nibble of the area table at
+  bank 6 `$9D68`.
+- Where the NPCs, items and monsters of the overworld are placed.
 - The meaning of the bytes at `$FFF0-$FFF5`.
