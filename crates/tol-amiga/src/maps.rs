@@ -249,6 +249,32 @@ pub const WORLD_LEVELS: [usize; 5] = [0x20A80, 0x20AC0, 0x20EC0, 0x21EC0, 0x22EC
 /// then four levels of 4x4 (8 * 4^4 = 2048).
 pub const WORLD_TILES: usize = 2048;
 
+/// Map-header entry holding the 256-byte tile attribute table.
+pub const TILE_ATTR_ENTRY: usize = 13;
+/// Attribute bit 0: the tile blocks movement (trees, water, walls, roofs).
+/// Checked against the rendered world; the other values (2, 4, 5 on nine
+/// tiles) are not understood yet.
+pub const ATTR_SOLID: u8 = 0x01;
+/// Height in tiles of the playable outdoor land: the top six rows of the
+/// 8x8 top grid. Below it (and in a few areas at the sides) the tree points
+/// at unused, noisy data.
+pub const WORLD_PLAYABLE_HEIGHT: usize = 1536;
+
+/// Reads the tile attribute table (header entry 13; `AM-GAME` `$7688`
+/// uses `table[tile] & 15`).
+pub fn tile_attributes(data: &[u8]) -> Result<[u8; 256], String> {
+    let hdr = map_header_offsets(data)?;
+    let o = MAP_HEADER + hdr[TILE_ATTR_ENTRY];
+    let t = data
+        .get(o..o + 256)
+        .ok_or("tile attribute table exceeds ALLDATA.CRN")?;
+    let mut out = [0u8; 256];
+    for (d, s) in out.iter_mut().zip(t) {
+        *d = s & 0x0F;
+    }
+    Ok(out)
+}
+
 /// Looks up the outdoor-world tile index at tile coordinates `(x, y)`
 /// (both 0..2048), as `AM-GAME` does at `$7604`: the top level is an 8x8
 /// grid indexed by `x >> 8` and `y >> 8`; every lower level is indexed by
@@ -331,6 +357,22 @@ mod tests {
             d[MAP_HEADER + 4 * i..MAP_HEADER + 4 * i + 4]
                 .copy_from_slice(&(*e as u32).to_be_bytes());
         }
+    }
+
+    #[test]
+    fn tile_attribute_table() {
+        let mut d = blank_alldata();
+        let mut entries = [0usize; 16];
+        entries[TILE_ATTR_ENTRY] = 0x40;
+        put_header(&mut d, &entries);
+        d[MAP_HEADER + 0x40 + 9] = 0x31;
+        let a = tile_attributes(&d).unwrap();
+        assert_eq!(a[9], 1);
+        assert_eq!(a[9] & ATTR_SOLID, ATTR_SOLID);
+        assert_eq!(a[8], 0);
+        entries[TILE_ATTR_ENTRY] = 0x10_0000;
+        put_header(&mut d, &entries);
+        assert!(tile_attributes(&d).is_err());
     }
 
     #[test]
