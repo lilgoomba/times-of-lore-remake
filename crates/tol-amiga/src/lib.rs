@@ -1,0 +1,21 @@
+//! Clean-room reader for the Amiga release of *Times of Lore* (1988,
+//! Origin Systems / Imagitec Design).
+//!
+//! - [`adf`]: read-only AmigaDOS OFS floppy image (ADF) reader
+//! - [`bytekiller`]: the ByteKiller decompressor used by every compressed
+//!   data file on the disk
+//! - [`graphics`]: pictures (word-interleaved 4-plane screens) and 32x32
+//!   sprite cells (4 colour planes + mask)
+//! - [`source`]: opens either an ADF or a folder of extracted / WHDLoad
+//!   files and finds the game files by name
+//!
+//! No game data is included; the caller supplies their own disk image.
+
+pub mod adf;
+pub mod assets;
+pub mod bytekiller;
+pub mod graphics;
+pub mod source;
+
+#[cfg(test)]
+pub(crate) mod testutil;

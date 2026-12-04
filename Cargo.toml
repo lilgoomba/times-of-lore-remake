@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tol-rom", "crates/tolview"]
+members = ["crates/tol-rom", "crates/tol-amiga", "crates/tolview"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"

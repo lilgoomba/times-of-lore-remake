@@ -1,8 +1,10 @@
 # times-of-lore-remake
 
-**0.1.0-alpha.1: first milestone, a tile-sheet viewer.** An unofficial,
-modern-convenience remake of *Times of Lore*, starting from the NES (USA)
-release. Written in Rust with SDL2; Linux (AppImage) comes first.
+**0.1.0-alpha.1: a viewer for the NES tiles and the Amiga graphics.** An
+unofficial, modern-convenience remake of *Times of Lore*: the **graphics
+come from the Amiga version**, the **playstyle (gameplay, maps, logic and
+upgrades) from the NES (USA) version**. Written in Rust with SDL2; Linux
+(AppImage) comes first.
 
 This is an independent, unofficial project, not affiliated with or endorsed
 by Origin Systems, Electronic Arts, Toho, or the rights holders of *Times
@@ -22,8 +24,10 @@ conveniences a modern player expects:
 - **Quality-of-life**: message log, optional automap, adjustable text speed.
 - **Widescreen** (later): show more of the world where the original showed a
   fixed 256x240 view.
-- **Optional enhanced graphics** (later): an Amiga-based graphics mode using
-  your own Amiga files, see [docs/amiga-notes.md](docs/amiga-notes.md).
+- **Amiga graphics as the main look**: pictures, sprites and wall tiles
+  from your own Amiga disk image (ADF) or WHDLoad folder, see
+  [docs/amiga-notes.md](docs/amiga-notes.md). The NES tiles stay as a
+  fallback and as a reference for matching NES tiles to Amiga art.
 
 See [ROADMAP.md](ROADMAP.md) for the plan.
 
@@ -37,6 +41,13 @@ See [ROADMAP.md](ROADMAP.md) for the plan.
   22 tile sheets (664 blocks of 4 tiles) and the 16 palette sets.
 - **`tolview`**, an SDL2 tile-sheet viewer: shows a sheet with one of the
   game's palettes, with keyboard navigation and PNG screenshots.
+- **`tol-amiga`**, a reader for the Amiga release: AmigaDOS OFS floppy
+  images (ADF), the ByteKiller decompressor used by all compressed Amiga
+  data files, and decoders for the 320x200 pictures, the 32x32 sprite cells
+  and the 16x16 wall tiles. It also reads a folder of Amiga files (for
+  example a WHDLoad install).
+- **`tolview --amiga`**, a browser for the Amiga graphics: file list with
+  compression status, pictures, sprite cells and wall tiles.
 
 ## Running
 
@@ -77,8 +88,14 @@ SDL2 is bundled. If FUSE is unavailable, run with
 
 ```text
 tolview [ROM.nes] [options]
+tolview --amiga [DISK.adf | FOLDER] [options]
 
     --rom <path>          Your Times of Lore (NES) ROM, or a folder holding it
+    --amiga [path]        Browse the Amiga graphics: your ADF disk image or a
+                          folder with the Amiga files (e.g. WHDLoad data folder)
+    --page <p>            Amiga mode: files, pictures, sprites or tiles
+    --picture <n>         Amiga mode: picture to show, 1-based
+    --mask-off            Amiga mode: draw sprite masks as black
     --info                Print header, hashes and sheet list, then exit
     --screenshot <file>   Render the view to a PNG and exit (no window)
     --sheet <n>           Sheet to show, 1-based (default 1)
@@ -110,6 +127,24 @@ Build the AppImage (downloads linuxdeploy if needed):
 packaging/build-appimage.sh
 ls build/*.AppImage
 ```
+
+### Amiga graphics
+
+```sh
+./target/release/tolview --amiga "/path/to/Times of Lore.adf"
+./target/release/tolview --amiga "/path/to/TimesOfLore/data" --page sprites
+```
+
+Without a path after `--amiga`, `tolview` looks for a `.adf` file or a
+folder containing `AMERICAN.GRA` in `$TOL_AMIGA`,
+`~/.local/share/times-of-lore-remake/amiga/`, the program folder and the
+current folder. Keys: Tab or 1-4 switches pages (files, pictures, sprites,
+wall tiles), Left/Right changes picture, Up/Down scrolls sprite and tile
+sheets, M toggles sprite masks, S saves a PNG.
+
+The analysed ADF: CRC32 `4A34DD3A`, SHA-1
+`bae9edfd7fdfd92cde861b64d4a2d13ace130d59` (AmigaDOS OFS, volume "Times of
+Lore").
 
 ## Which ROM?
 

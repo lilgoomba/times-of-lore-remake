@@ -7,6 +7,7 @@
 //! ~/.local/share/times-of-lore-remake/, next to the program (or the
 //! AppImage) and in the current folder. See README.md.
 
+mod amiga_view;
 mod canvas;
 mod font;
 mod view;
@@ -21,13 +22,20 @@ use view::{Layout, View};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-tolview - Times of Lore (NES) tile-sheet viewer (unofficial)
+tolview - Times of Lore tile/graphics viewer (unofficial)
 
 USAGE:
     tolview [ROM.nes] [options]
+    tolview --amiga [DISK.adf | FOLDER] [options]
 
 OPTIONS:
     --rom <path>          Your Times of Lore (NES) ROM, or a folder holding it
+    --amiga [path]        Browse the Amiga graphics instead: your Amiga disk
+                          image (.adf) or a folder with the Amiga files
+                          (e.g. the data folder of a WHDLoad install)
+    --page <p>            Amiga mode: files, pictures, sprites or tiles
+    --picture <n>         Amiga mode: picture to show, 1-based
+    --mask-off            Amiga mode: draw sprite masks as black
     --info                Print header, hashes and sheet list, then exit
     --screenshot <file>   Render the view to a PNG and exit (no window)
     --sheet <n>           Sheet to show, 1-based (default 1)
@@ -56,14 +64,58 @@ struct Args {
     layout: Option<Layout>,
     grid: bool,
     scale: Option<usize>,
+    amiga: Option<Option<PathBuf>>,
+    mask_off: bool,
+    page: Option<amiga_view::Page>,
+    picture: Option<usize>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args::default();
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut idx = 0;
+    while idx < argv.len() {
+        let arg = argv[idx].clone();
+        idx += 1;
+        let mut val = |name: &str| -> Result<String, String> {
+            if idx < argv.len() {
+                idx += 1;
+                Ok(argv[idx - 1].clone())
+            } else {
+                Err(format!("{name} needs a value"))
+            }
+        };
         match arg.as_str() {
+            "--amiga" => {
+                // Optional value: the next argument if it is not an option.
+                if idx < argv.len() && !argv[idx].starts_with('-') {
+                    a.amiga = Some(Some(PathBuf::from(&argv[idx])));
+                    idx += 1;
+                } else {
+                    a.amiga = Some(None);
+                }
+            }
+            "--page" => {
+                a.page = Some(match val("--page")?.as_str() {
+                    "files" => amiga_view::Page::Files,
+                    "pictures" => amiga_view::Page::Pictures,
+                    "sprites" => amiga_view::Page::Sprites,
+                    "tiles" => amiga_view::Page::Tiles,
+                    o => {
+                        return Err(format!(
+                            "--page must be files, pictures, sprites or tiles, not {o}"
+                        ))
+                    }
+                });
+            }
+            "--picture" => {
+                a.picture = Some(
+                    val("--picture")?
+                        .parse()
+                        .map_err(|_| "--picture needs a number")?,
+                );
+            }
+            "--mask-off" => a.mask_off = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(None);
@@ -336,6 +388,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(src_path) = &args.amiga {
+        return amiga_main(&args, src_path.as_deref());
+    }
     let (v, have_rom) = match load_view(&args) {
         Ok(x) => x,
         Err(e) => {
@@ -363,4 +418,180 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+fn missing_amiga_message(searched: &[PathBuf]) -> Vec<String> {
+    let mut m = vec![
+        "No Times of Lore (Amiga) disk found.".to_string(),
+        String::new(),
+        "Start tolview with your Amiga disk image or folder, e.g.".to_string(),
+        "    tolview --amiga \"Times of Lore.adf\"".to_string(),
+        "    tolview --amiga TimesOfLore/data".to_string(),
+        "or put a .adf into one of these folders (or set $TOL_AMIGA):".to_string(),
+    ];
+    for d in searched {
+        m.push(format!("    {}", d.display()));
+    }
+    m.push(String::new());
+    m.push("This program includes no game data. Press Esc to quit.".to_string());
+    m
+}
+
+fn load_amiga(args: &Args, explicit: Option<&std::path::Path>) -> amiga_view::AmigaView {
+    let (found, searched) = tol_amiga::source::locate(explicit);
+    let mut v = match found {
+        None => amiga_view::AmigaView::empty(missing_amiga_message(&searched)),
+        Some(p) => match tol_amiga::source::AmigaSource::open(&p) {
+            Ok(src) => amiga_view::AmigaView::load(src),
+            Err(e) => amiga_view::AmigaView::empty(vec![
+                format!("Cannot read the Amiga files: {e}"),
+                String::new(),
+                "Press Esc to quit.".to_string(),
+            ]),
+        },
+    };
+    if let Some(p) = args.page {
+        v.select_page(p);
+    }
+    if let Some(n) = args.picture {
+        if n >= 1 {
+            v.picture = n - 1;
+        }
+    }
+    if args.mask_off {
+        v.mask = false;
+    }
+    if let Some(s) = args.scale {
+        v.scale = s.clamp(1, 4);
+    }
+    v.clamp();
+    v
+}
+
+fn amiga_main(args: &Args, explicit: Option<&std::path::Path>) -> ExitCode {
+    let v = load_amiga(args, explicit);
+    let have = v.has_data();
+    if args.info {
+        for l in v.info_lines() {
+            println!("{l}");
+        }
+        return if have {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        };
+    }
+    if let Some(out) = &args.screenshot {
+        if let Err(e) = v.render_scaled(v.scale).save_png(out) {
+            eprintln!("tolview: {e}");
+            return ExitCode::from(1);
+        }
+        println!("wrote {}", out.display());
+        return if have {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        };
+    }
+    if let Err(e) = run_amiga_window(v) {
+        eprintln!("tolview: {e}");
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_amiga_window(mut v: amiga_view::AmigaView) -> Result<(), String> {
+    let sdl = sdl2::init()?;
+    let video = sdl.video()?;
+    let (lw, lh) = v.logical_size();
+    let window = video
+        .window(
+            "Times of Lore Amiga graphics viewer (unofficial)",
+            (lw * v.scale) as u32,
+            (lh * v.scale) as u32,
+        )
+        .position_centered()
+        .resizable()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut canvas = window
+        .into_canvas()
+        .accelerated()
+        .present_vsync()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let tc = canvas.texture_creator();
+    let mut events = sdl.event_pump()?;
+    let mut dirty = true;
+    let mut texture = None;
+    let mut shot = 0;
+    'main: loop {
+        for ev in events.poll_iter() {
+            match ev {
+                Event::Quit { .. } => break 'main,
+                Event::MouseWheel { y, .. } => {
+                    v.next_item(-y.signum() as isize);
+                    dirty = true;
+                }
+                Event::KeyDown {
+                    keycode: Some(k), ..
+                } => {
+                    match k {
+                        Keycode::Escape | Keycode::Q => break 'main,
+                        Keycode::Tab | Keycode::RightBracket => v.next_page(1),
+                        Keycode::LeftBracket => v.next_page(-1),
+                        Keycode::Num1 => v.select_page(amiga_view::Page::Files),
+                        Keycode::Num2 => v.select_page(amiga_view::Page::Pictures),
+                        Keycode::Num3 => v.select_page(amiga_view::Page::Sprites),
+                        Keycode::Num4 => v.select_page(amiga_view::Page::Tiles),
+                        Keycode::Right | Keycode::PageDown | Keycode::N | Keycode::Down => {
+                            v.next_item(1)
+                        }
+                        Keycode::Left | Keycode::PageUp | Keycode::P | Keycode::Up => {
+                            v.next_item(-1)
+                        }
+                        Keycode::M => v.mask = !v.mask,
+                        Keycode::S => {
+                            shot += 1;
+                            let name = format!("tolview-amiga-{shot:03}.png");
+                            match v
+                                .render_scaled(v.scale)
+                                .save_png(std::path::Path::new(&name))
+                            {
+                                Ok(()) => println!("saved {name}"),
+                                Err(e) => eprintln!("screenshot failed: {e}"),
+                            }
+                        }
+                        _ => {}
+                    }
+                    dirty = true;
+                }
+                Event::Window { .. } => dirty = true,
+                _ => {}
+            }
+        }
+        if dirty {
+            let img = v.render();
+            if texture.is_none() {
+                texture = Some(
+                    tc.create_texture_streaming(PixelFormatEnum::RGB24, img.w as u32, img.h as u32)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let t = texture.as_mut().unwrap();
+            t.update(None, &img.px, img.w * 3)
+                .map_err(|e| e.to_string())?;
+            canvas.set_draw_color(sdl2::pixels::Color::RGB(0, 0, 0));
+            canvas.clear();
+            let (ww, wh) = canvas.output_size().map_err(|e| e.to_string())?;
+            let s = (ww / img.w as u32).min(wh / img.h as u32).max(1);
+            let (dw, dh) = (img.w as u32 * s, img.h as u32 * s);
+            let dst = sdl2::rect::Rect::new(((ww - dw) / 2) as i32, ((wh - dh) / 2) as i32, dw, dh);
+            canvas.copy(t, None, dst)?;
+            canvas.present();
+            dirty = false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    Ok(())
 }

@@ -1,27 +1,44 @@
 # Roadmap
 
-NES (USA) is the base for gameplay, maps and content. Each step builds on
-the previous one and is checked against the original running in an emulator.
+**Direction:** the remake uses the **graphics of the Amiga (1988)
+version** as its primary look, and the **playstyle of the NES (USA)
+version**, including the modern upgrades. The NES data stays the source
+for gameplay, maps and logic. The NES tiles stay as a fallback and as a
+reference for matching NES tiles to Amiga art. Each step is checked
+against the originals running in emulators.
 
-- [x] **Milestone 1: ROM loading and tile viewer**
+- [x] **Milestone 1: NES ROM loading and tile viewer**
   - iNES / NES 2.0 parser, ROM verification by CRC32 / SHA-1
   - CHR tile-block decompressor (CHR-RAM; compressed tiles in PRG banks 1, 3, 4)
   - Palette table (16 sets)
   - `tolview` SDL2 viewer, PNG screenshots, Linux AppImage, CI
 
-- [ ] **1. Asset extraction**
-  - Work out which sheet the game loads for each area, and when
-  - Sprite graphics (characters, monsters, items) and their animation frames
-  - Palettes per area / scene; map metatile definitions (16x16 = 4 tiles)
+- [x] **Amiga disk reading and graphics decoding** (`tol-amiga`)
+  - Read-only AmigaDOS OFS reader for the user's ADF; folder / WHDLoad
+    data folder support
+  - ByteKiller decompressor (all compressed Amiga data files)
+  - Pictures (320x200, word-interleaved 4 planes, palettes), 32x32
+    sprite cells (mask + 4 colour planes), 16x16 wall tiles (`ZDATA.PRG`)
+  - `tolview --amiga` browser for these graphics
+  - See [docs/amiga-notes.md](docs/amiga-notes.md)
 
-- [ ] **2. Map and data decoding**
+- [ ] **1. Asset extraction**
+  - NES: which sheet the game loads for each area, and when; NES sprite
+    graphics and animation frames; palettes per area
+  - Amiga: find the top-down map tiles; decode the rest of `ALLDATA.CRN`
+    (from `0x1CA80`); confirm the ZDATA tile planes and palettes
+  - Build a mapping from NES metatiles (16x16) to Amiga art
+
+- [ ] **2. Map and data decoding (NES)**
   - Overworld map storage (bank 2 looks like map data) and compression
   - Town / dungeon maps, location table, collision flags
   - Text: dialogue, messages, item and NPC names (ending text is plain ASCII)
 
-- [ ] **3. Overworld rendering**
-  - Draw the map from metatiles with the right palettes
-  - Smooth scrolling as on the NES, status / icon bar, message window
+- [ ] **3. Rendering with Amiga art**
+  - Draw the NES map with Amiga tiles; Amiga screen frame (`TOL.PIC`),
+    icons and text
+  - Smooth scrolling, status / icon bar, message window
+  - NES tiles as fallback when Amiga files are not supplied
 
 - [ ] **4. Movement and collision**
   - Player movement, terrain passability, entrances to towns and dungeons
@@ -43,9 +60,3 @@ the previous one and is checked against the original running in an emulator.
   - Integer scaling, fullscreen, filters
   - Message log, optional automap, text speed
   - Widescreen view
-
-- [ ] **Amiga enhanced graphics (optional, bring your own files)**
-  - Use the Amiga (1988) release's graphics as an optional higher-colour
-    mode; the NES data still drives gameplay
-  - Needs the Amiga file formats decoded first (see
-    [docs/amiga-notes.md](docs/amiga-notes.md)); no Amiga data in the repo

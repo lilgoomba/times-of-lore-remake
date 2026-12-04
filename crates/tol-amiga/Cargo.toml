@@ -1,0 +1,10 @@
+[package]
+name = "tol-amiga"
+description = "Clean-room reader for the Times of Lore (Amiga) disk: AmigaDOS OFS ADF reader, ByteKiller decompressor, picture and sprite decoding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
