@@ -5,6 +5,7 @@
 //! image (ADF) or installed Amiga files (e.g. a WHDLoad folder).
 
 mod audio;
+mod combat;
 mod game;
 mod menu;
 mod qol;
@@ -44,6 +45,9 @@ OPTIONS:
     --walk <dx,dy>        With --screenshot: walk this way first...
     --frames <n>          ...for n ticks (50 per second)
     --route <list>        With --screenshot: several walks, e.g. -1,0:60;0,1:20
+    --autofight           With --screenshot: face and strike nearby monsters
+    --score <n>           Start with this score (tests the spawn ramp)
+    --health <n>          Start with this health (16-99)
     --menu <page>         With --screenshot: open a menu (command, pause, save,
                           load, travel, settings, inn)
     --load <slot>         Start from a saved game (1-8, quick or inn)
@@ -111,6 +115,9 @@ struct Args {
     print_settings: bool,
     nes_rom: Option<PathBuf>,
     song: Option<tol_nes_music::Song>,
+    autofight: bool,
+    score: Option<u32>,
+    health: Option<i32>,
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -187,6 +194,9 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                     ));
                 }
             }
+            "--autofight" => a.autofight = true,
+            "--score" => a.score = Some(val()?.parse().map_err(|e| format!("--score: {e}"))?),
+            "--health" => a.health = Some(val()?.parse().map_err(|e| format!("--health: {e}"))?),
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
             "--buildings" => a.buildings = true,
@@ -363,7 +373,43 @@ pub(crate) struct Game {
     visited: Vec<String>,
     play_ticks: u64,
     attack: u32,
+    /// Monsters, missiles, health and score (docs/combat.md).
+    pub(crate) combat: combat::Combat,
+    autofight: bool,
     quit: bool,
+}
+
+/// The combat rules for the current settings: Classic keeps the
+/// decoded Amiga rules, Remastered applies NES QoL items 8, 12 and 13.
+pub(crate) fn combat_rules(s: &Settings) -> combat::Rules {
+    let d = s.difficulty.rules();
+    combat::Rules {
+        spawn_rate: d.spawn_rate,
+        monster_damage: d.monster_damage,
+        missiles: d.enemy_missiles,
+        score_ramp: d.score_ramp,
+        protect_townsfolk: s.protect_townspeople,
+        fix_right_reach: s.difficulty == settings::Difficulty::Remastered,
+    }
+}
+
+/// Ticks after death before the game restarts from a save.
+const RESTART_TICKS: u32 = 150;
+
+/// Open ground for monsters: the same attributes as the player's map.
+struct MonsterGround<'a> {
+    world: &'a Overworld,
+    inside: Option<Inside>,
+}
+
+impl combat::Ground for MonsterGround<'_> {
+    fn open(&self, tx: i64, ty: i64) -> bool {
+        let (w, h) = self.world.size();
+        if tx < 0 || ty < 0 || tx * game::TILE_PX >= w as i64 || ty * game::TILE_PX >= h as i64 {
+            return false;
+        }
+        Attr::from_value(self.world.attr(tx, ty, self.inside)) == Attr::Open
+    }
 }
 
 impl Game {
@@ -380,6 +426,7 @@ impl Game {
             },
         );
         let (x, y) = free.unwrap_or((x, y));
+        let settings_for_rules = settings.clone();
         let mut g = Game {
             world,
             player: Player::new(x, y),
@@ -394,8 +441,17 @@ impl Game {
             visited: Vec::new(),
             play_ticks: 0,
             attack: 0,
+            combat: combat::Combat::new(combat_rules(&settings_for_rules)),
+            autofight: args.autofight,
             quit: false,
         };
+        if let Some(sc) = args.score {
+            g.combat.score = sc.min(9999);
+        }
+        if let Some(h) = args.health {
+            g.combat
+                .set_health(h.clamp(combat::DEAD_AT + 1, combat::MAX_HEALTH));
+        }
         if let Some(slot) = args.load {
             g.load_from(slot);
         }
@@ -420,11 +476,128 @@ impl Game {
         }
     }
 
-    /// The attack button. Combat is not built yet: the player swings.
-    fn attack(&mut self) {
-        if self.attack == 0 {
-            self.attack = ATTACK_TICKS;
+    /// What the combat update needs to know about the player.
+    fn combat_ctx(&self, still: bool) -> combat::Ctx {
+        let outdoors = self.state.inside.is_none();
+        combat::Ctx {
+            player: self.player.tile(),
+            outdoors,
+            // Monsters come outdoors only for now: which interiors are
+            // the Amiga's dungeons ($111F2/$111F4) is not decoded yet.
+            spawns: outdoors && self.collision,
+            still,
+            character: self.character,
         }
+    }
+
+    /// The attack button (`$5F42`): swing, and strike the first monster
+    /// in reach.
+    fn attack(&mut self) {
+        if self.attack != 0
+            || self.combat.dead.is_some()
+            || self.world_paused()
+            || self.menu.is_open()
+        {
+            return;
+        }
+        self.attack = ATTACK_TICKS;
+        let ctx = self.combat_ctx(false);
+        let (_, ev) = self.combat.attack(ctx, self.player.facing);
+        self.combat_events(ev);
+    }
+
+    fn combat_events(&mut self, ev: Vec<combat::Event>) {
+        for e in ev {
+            match e {
+                combat::Event::Message(m) => self.state.say(m),
+                combat::Event::MonsterKilled(_) => {
+                    let m = format!("Your score is {} points.", self.combat.score);
+                    if self.state.message.is_none() {
+                        self.state.say(m);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Restart after death: Classic goes back to the inn save (the
+    /// Amiga's only save), Remastered to the newest save; with no save,
+    /// a fresh start.
+    fn restart_after_death(&mut self) {
+        let slot = self.saves.as_ref().and_then(|d| {
+            let slots: Vec<Slot> = if self.settings.save_anywhere {
+                Slot::all()
+            } else {
+                vec![Slot::Inn]
+            };
+            slots
+                .into_iter()
+                .filter_map(|sl| {
+                    let t = std::fs::metadata(d.path(sl)).ok()?.modified().ok()?;
+                    Some((t, sl))
+                })
+                .max_by_key(|&(t, _)| t)
+                .map(|(_, sl)| sl)
+        });
+        self.combat.revive();
+        self.attack = 0;
+        match slot {
+            Some(sl) => {
+                self.load_from(sl);
+                self.combat.clear_field();
+            }
+            None => {
+                let mut state = State::default();
+                let (x, y) = DEFAULT_START;
+                let (x, y) = nearest_free(
+                    x,
+                    y,
+                    256,
+                    &WorldTerrain {
+                        world: &self.world,
+                        state: &mut state,
+                    },
+                )
+                .unwrap_or((x, y));
+                self.player = Player::new(x, y);
+                self.state = state;
+                self.combat.score = 0;
+                self.state.say("You wake again where your journey began.");
+            }
+        }
+    }
+
+    /// `--autofight`: face the nearest monster in line and strike.
+    fn autofight(&mut self) -> Option<Input> {
+        let (px, py) = self.player.tile();
+        let m = self
+            .combat
+            .monsters
+            .iter()
+            .flatten()
+            .filter(|m| m.dying.is_none() && m.ty != combat::TOWNSFOLK)
+            .min_by_key(|m| (m.x - px).abs() + (m.y - py).abs())
+            .copied()?;
+        let (dx, dy) = (m.x - px, m.y - py);
+        if dx.abs() + dy.abs() > 12 {
+            return None;
+        }
+        self.player.facing = if dx.abs() > dy.abs() {
+            if dx > 0 {
+                Facing::Right
+            } else {
+                Facing::Left
+            }
+        } else if dy > 0 {
+            Facing::Down
+        } else {
+            Facing::Up
+        };
+        if self.play_ticks % 10 == 0 {
+            self.attack();
+        }
+        Some(Input::default())
     }
 
     fn tick(&mut self, input: Input) {
@@ -433,6 +606,26 @@ impl Game {
         }
         // Time runs; the player stands while a menu is open.
         self.play_ticks += 1;
+        if let Some(t) = self.combat.dead {
+            if t >= RESTART_TICKS {
+                self.restart_after_death();
+            } else {
+                let ev = self.combat.tick(
+                    self.combat_ctx(false),
+                    &MonsterGround {
+                        world: &self.world,
+                        inside: self.state.inside,
+                    },
+                );
+                self.combat_events(ev);
+            }
+            return;
+        }
+        let input = if self.autofight {
+            self.autofight().unwrap_or(input)
+        } else {
+            input
+        };
         let input = if self.menu.is_open() || self.attack > 0 {
             Input::default()
         } else {
@@ -463,6 +656,15 @@ impl Game {
             }
         }
         self.update_visited();
+        let ctx = self.combat_ctx(input == Input::default());
+        let ev = self.combat.tick(
+            ctx,
+            &MonsterGround {
+                world: &self.world,
+                inside: self.state.inside,
+            },
+        );
+        self.combat_events(ev);
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);
             if *t == 0 {
@@ -507,8 +709,55 @@ impl Game {
         if self.show_collision {
             self.draw_collision(f, cx, cy);
         }
+        // Bodies drawn back to front by their feet line.
+        enum Body {
+            Player,
+            Monster(combat::Monster),
+        }
+        let mut bodies: Vec<(i64, Body)> = vec![(p.y, Body::Player)];
+        for m in self.combat.monsters.iter().flatten() {
+            let (_, oy) = self.combat.draw_offset(m);
+            bodies.push((m.y * game::TILE_PX + 4 + oy, Body::Monster(*m)));
+        }
+        bodies.sort_by_key(|b| b.0);
+        for (_, b) in bodies {
+            match b {
+                Body::Player => self.draw_player(f, cx, cy),
+                Body::Monster(m) => {
+                    let (ox, oy) = self.combat.draw_offset(&m);
+                    if let Some(s) = self.world.cells.get(m.cell()) {
+                        let mx = m.x * game::TILE_PX + 4 + ox;
+                        let bottom = (m.y + 2) * game::TILE_PX + oy;
+                        let sx = mx - cx - s.w as i64 / 2;
+                        let sy = bottom - cy - s.bottom() as i64;
+                        self.world.draw_sprite(f, s, sx, sy, false);
+                    }
+                }
+            }
+        }
+        if let Some(ms) = self.combat.missile {
+            draw_missile(f, ms, cx, cy);
+        }
+    }
+
+    fn draw_player(&self, f: &mut Frame, cx: i64, cy: i64) {
+        let p = self.player;
         let (_, ty) = p.tile();
         let body_bottom = (ty + 2) * game::TILE_PX;
+        // Dead: remains, then the gravestone ($58F4); struck: the star.
+        let special = if let Some(t) = self.combat.dead {
+            Some(combat::DEATH_CELL + ((t / combat::DEATH_FRAME_TICKS) as usize).min(3))
+        } else if self.combat.player_flash > 0 {
+            Some(combat::STAR_CELL)
+        } else {
+            None
+        };
+        if let Some(s) = special.and_then(|c| self.world.cells.get(c)) {
+            let sx = p.x - cx - s.w as i64 / 2;
+            let sy = body_bottom - cy - s.bottom() as i64;
+            self.world.draw_sprite(f, s, sx, sy, false);
+            return;
+        }
         if let Some(cells) = self.world.players.get(self.character) {
             let (idx, mirror) = if self.attack > 0 {
                 attack_cell(p.facing)
@@ -554,6 +803,15 @@ impl Game {
             if self.collision { "" } else { "  FREE" }
         );
         f.text(2, 1, &hud, [255, 255, 255]);
+        let status = format!(
+            "HP {:2}  SCORE {:04}",
+            self.combat.health(),
+            self.combat.score
+        );
+        let sx = f.w.saturating_sub(status.len() * 8 + 14);
+        f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
+        f.text(sx, 1, &status, [255, 220, 120]);
+        draw_candle(f, f.w - 10, 11, self.combat.candle_burned());
         if let Some((m, _)) = &self.state.message {
             let y = f.h - 10;
             f.fill_rect(0, y - 1, f.w, 10, [0, 0, 0]);
@@ -608,6 +866,48 @@ fn attack_cell(f: Facing) -> (usize, bool) {
         Facing::Up => (17, false),
         Facing::Right => (18, false),
         Facing::Left => (19, false),
+    }
+}
+
+/// The health candle (`$8B92`): 65 lines tall at full health, burned
+/// down by `burned` lines; drawn at half height in the corner. The
+/// shape is tol's own, not the game's picture.
+fn draw_candle(f: &mut Frame, x: usize, top: usize, burned: i32) {
+    let full = 33usize;
+    let h = full
+        .saturating_sub((burned.max(0) as usize).div_ceil(2))
+        .max(4);
+    let y0 = top + full - h;
+    if x + 6 > f.w || top + full + 2 > f.h {
+        return;
+    }
+    f.fill_rect(x - 1, top + full, 8, 2, [90, 70, 50]);
+    f.fill_rect(x, y0, 6, h, [230, 220, 190]);
+    f.fill_rect(x + 4, y0, 2, h, [190, 175, 140]);
+    f.fill_rect(x + 2, y0.saturating_sub(2), 1, 2, [60, 50, 40]);
+    f.fill_rect(x + 1, y0.saturating_sub(7), 3, 5, [255, 170, 40]);
+    f.fill_rect(x + 2, y0.saturating_sub(6), 1, 3, [255, 250, 180]);
+}
+
+/// The monster missile: a small blade (the game draws an item sprite;
+/// item graphics are not decoded yet).
+fn draw_missile(f: &mut Frame, m: combat::Missile, cx: i64, cy: i64) {
+    let x = m.x * game::TILE_PX + 4 - cx;
+    let y = m.y * game::TILE_PX + 4 - cy;
+    let (dx, dy) = match m.dir {
+        combat::Dir::Left | combat::Dir::Right => (1, 0),
+        _ => (0, 1),
+    };
+    for k in -3i64..=3 {
+        let (px, py) = (x + k * dx, y + k * dy);
+        if px >= 0 && py >= 0 && (px as usize) < f.w && (py as usize) < f.h {
+            let c = if k.abs() == 3 {
+                [120, 90, 60]
+            } else {
+                [230, 230, 240]
+            };
+            f.put(px as usize, py as usize, c);
+        }
     }
 }
 
@@ -1258,6 +1558,21 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn combat_rules_follow_difficulty() {
+        let c = combat_rules(&Settings::classic());
+        assert_eq!(c, combat::Rules::classic());
+        let r = combat_rules(&Settings::default());
+        assert_eq!(r.spawn_rate, 0.6);
+        assert_eq!(r.monster_damage, 0.75);
+        assert!(!r.missiles && !r.score_ramp && r.protect_townsfolk && r.fix_right_reach);
+        let a = parse_args(&argv("--autofight --score 120 --health 40"))
+            .unwrap()
+            .unwrap();
+        assert!(a.autofight);
+        assert_eq!((a.score, a.health), (Some(120), Some(40)));
     }
 
     #[test]

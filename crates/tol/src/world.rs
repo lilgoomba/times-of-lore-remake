@@ -131,6 +131,9 @@ pub struct Overworld {
     pub placements: Placements,
     /// Sprite cells of the player characters (`CHARACT0-2.ST`).
     pub players: Vec<Vec<Sprite>>,
+    /// The 32x32 sprite cells of `ALLDATA.CRN` (monsters, NPCs, the
+    /// candle, the hit star...), numbered as the game's sprite numbers.
+    pub cells: Vec<Sprite>,
 }
 
 impl Overworld {
@@ -171,6 +174,20 @@ impl Overworld {
                 players.push(cells);
             }
         }
+        let ncells =
+            tol_amiga::graphics::ALLDATA_EXTRA_CELLS_END / tol_amiga::graphics::SPRITE_CELL_BYTES;
+        let mut cells = Vec::new();
+        for i in 0..ncells {
+            let Ok(img) = tol_amiga::graphics::decode_sprite_cell(&alldata, i) else {
+                break;
+            };
+            cells.push(Sprite {
+                w: img.w,
+                h: img.h,
+                px: img.px.iter().map(|&c| pal[c as usize & 15]).collect(),
+                transparent: img.transparent.clone(),
+            });
+        }
         Ok(Overworld {
             tiles_a: rgb_tiles(&tiles.a),
             tiles_b: rgb_tiles(&tiles.b),
@@ -181,6 +198,7 @@ impl Overworld {
             blocks,
             placements,
             players,
+            cells,
         })
     }
 

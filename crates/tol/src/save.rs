@@ -60,6 +60,9 @@ pub struct SaveGame {
     pub play_ticks: u64,
     /// A short description of the place, for the slot list.
     pub place: String,
+    /// Player health (0 in saves from before combat: full health).
+    pub health: i32,
+    pub score: u32,
 }
 
 impl SaveGame {
@@ -73,6 +76,7 @@ impl SaveGame {
         s += &format!("visited = {}\n", self.visited.join(","));
         s += &format!("play_ticks = {}\n", self.play_ticks);
         s += &format!("place = {}\n", self.place.replace('\n', " "));
+        s += &format!("health = {}\nscore = {}\n", self.health, self.score);
         s
     }
 
@@ -107,6 +111,8 @@ impl SaveGame {
                 }
                 "play_ticks" => g.play_ticks = num(k, v)?.max(0) as u64,
                 "place" => g.place = v.to_string(),
+                "health" => g.health = num(k, v)?.clamp(0, 99) as i32,
+                "score" => g.score = num(k, v)?.clamp(0, 9999) as u32,
                 _ => {}
             }
         }
@@ -167,6 +173,8 @@ mod tests {
             visited: vec!["eralan".into(), "lankwell".into()],
             play_ticks: 50 * 60 * 75,
             place: "Eralan".into(),
+            health: 57,
+            score: 123,
         }
     }
 

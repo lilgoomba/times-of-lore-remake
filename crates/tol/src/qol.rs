@@ -297,6 +297,7 @@ impl Game {
     }
 
     fn settings_changed(&mut self) {
+        self.combat.rules = crate::combat_rules(&self.settings);
         if let Some(p) = &self.settings_path {
             if let Err(e) = settings::save(&self.settings, p) {
                 self.state.say(format!("Settings not saved: {e}"));
@@ -326,12 +327,14 @@ impl Game {
     }
 
     /// Lodging at an inn: rest and save to the inn slot, as the Amiga
-    /// game does. (Gold and health are not in the remake yet.)
+    /// game does. A night's rest restores health (assumed; gold is not
+    /// in the remake yet).
     pub(crate) fn lodge(&mut self) {
         if !self.in_inn() {
             self.state.say("You can only take lodging at an inn.");
             return;
         }
+        self.combat.set_health(crate::combat::MAX_HEALTH);
         match self.write_slot(Slot::Inn) {
             Ok(()) => self
                 .state
@@ -359,6 +362,8 @@ impl Game {
             visited: self.visited.clone(),
             play_ticks: self.play_ticks,
             place: self.place_name(),
+            health: self.combat.health(),
+            score: self.combat.score,
         }
     }
 
@@ -387,6 +392,15 @@ impl Game {
         });
         self.visited = g.visited.clone();
         self.play_ticks = g.play_ticks;
+        // Older saves have no health (0): full health.
+        self.combat
+            .set_health(if g.health > crate::combat::DEAD_AT {
+                g.health
+            } else {
+                crate::combat::MAX_HEALTH
+            });
+        self.combat.score = g.score.min(9999);
+        self.combat.clear_field();
     }
 
     fn write_slot(&self, slot: Slot) -> Result<(), String> {
