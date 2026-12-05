@@ -32,6 +32,12 @@ Each step is checked against the Amiga original running in an emulator.
   roofs outdoors, entering through doors (with locks), interior layers
   with the second tile bank and interior attributes, stairs between
   floors
+- [x] **Remastered layer, part 1** (NES QoL, see
+  [docs/nes-qol.md](docs/nes-qol.md#implementation-status)): settings file
+  and menu, Remastered / Classic presets, pause and command menus (pause in
+  menus), save anywhere (8 slots, quick save) plus the inn save, fast
+  travel between visited towns, corner assist, full / wide / classic view,
+  NES button layout and rebindable keys, difficulty rules defined
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
@@ -51,9 +57,16 @@ Each step is checked against the Amiga original running in an emulator.
   damage
 - [ ] **6. Quests**: quest flags, items, the main story through to the
   ending
-- [ ] **7. Modern features and NES quality-of-life** (picked from
-  [docs/nes-qol.md](docs/nes-qol.md))
-  - Save anywhere, multiple slots, quick save/load
-  - Remappable keyboard and gamepad controls
-  - Fullscreen, filters
-  - Widescreen view
+- [ ] **7. Remastered layer, part 2**: the NES QoL items that wait on
+  the systems above (all have their setting already):
+  - [ ] 5 dagger returns, 7 axe never sticks: needs combat (step 5)
+  - [ ] 6 boots stay on after sleeping: needs items and inns (steps 4-5)
+  - [ ] 8 townsfolk hard to hit by accident: needs NPCs and combat
+  - [ ] 10 walk-over pickup: needs items
+  - [ ] 12 fewer/weaker monsters, no missiles; 13 no score ramp: apply
+    `DifficultyRules` in the monster and score code
+  - [ ] 14 gentler traps: needs dungeons and traps
+  - [ ] Lodging with the real innkeepers (gold, health), inns of every
+    town; the green scroll as an item that opens fast travel
+  - [ ] 4 music: separate work (the settings hook exists)
+  - [ ] Gamepad remapping, filters

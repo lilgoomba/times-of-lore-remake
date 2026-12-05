@@ -39,8 +39,16 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   attribute table (collision) and the font.
 - **`tol`**, the game prototype: walk the Amiga outdoor world with the
   Amiga player sprites, smooth scrolling, a player-centred camera,
-  keyboard or gamepad, integer scaling, collision from the Amiga tile
-  attributes.
+  keyboard or gamepad, integer scaling, collision by the Amiga's own
+  rule, buildings with doors, locks, interiors and stairs.
+- **The "Remastered" layer** (on by default, `--classic` turns it off):
+  the NES version's quality-of-life changes on top of the Amiga game.
+  Built so far: a pause/game-options menu and the Amiga command icons
+  (with the game paused), save anywhere in 8 slots plus quick save and the
+  inn save, fast travel between visited towns, corner assist, a full or
+  16:9 view (or the Amiga's small window), the NES button layout, and a
+  settings file. See [docs/nes-qol.md](docs/nes-qol.md) for what is done
+  and what waits for combat, items and NPCs.
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
 
 **Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
@@ -72,22 +80,42 @@ SDL2 is bundled. If FUSE is unavailable, run with
 
 ### `tol` keys and options
 
-| Key | Action |
-| --- | --- |
-| Arrows / WASD / gamepad d-pad or left stick | walk (8 directions) |
-| 1 2 3 | player character (the three Amiga sprite sets) |
-| C | collision on / off |
-| F1 | show blocked ground |
-| F12 | save a PNG screenshot (`tol-NNN.png`) |
-| Esc | quit |
+Default keys (change them in `settings.ini`, section `[keys]`):
+
+| Key | Gamepad | Action |
+| --- | --- | --- |
+| Arrows / WASD | d-pad, left stick | walk (8 directions) |
+| Space / Left Ctrl | A | attack (the swing; combat is not built yet) |
+| Return / Tab | B | command menu (talk, examine, inventory, drop, take, use, give, game options) |
+| Esc / P | Start | pause: resume, save, load, fast travel, settings, quit |
+| F5 / F9 | | quick save / quick load |
+| F11 | | fullscreen |
+| F12 | | save a PNG screenshot (`tol-NNN.png`) |
+| 1 2 3, C, F1 | | debug: player character, collision on/off, show collision |
+
+In menus: Up/Down choose, Left/Right change a setting, Return/Space (A)
+select, Esc (B) go back.
 
 ```text
 tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
-    [--screenshot FILE [--walk DX,DY --frames N]] [--info] [--version]
+    [--classic] [--set KEY=VALUE] [--config FILE] [--settings] [--load SLOT]
+    [--screenshot FILE [--walk DX,DY --frames N | --route LIST] [--menu PAGE]
+                       [--travel TOWN] [--save-to SLOT]] [--info] [--version]
 ```
 
+**Settings** live in `~/.config/times-of-lore-remake/settings.ini`
+(created on first start, commented; `tol --settings` prints it). Changes in
+the in-game Settings menu are saved there. `--classic` and `--set` apply to
+one run only.
+
+**Saved games** live in `~/.local/share/times-of-lore-remake/saves/`:
+`slot-1.sav` … `slot-8.sav`, `quick.sav`, and `inn.sav`, written when you
+take lodging at an inn (talk in an inn). With `save_anywhere = off` (the
+Amiga rule) only the inn saves, and F9 / "Load game" go back to it.
+
 `--info` prints what was found and exits 2 if the Amiga files are missing.
-`--screenshot` renders one 320x200 frame (times `--scale`) without a window.
+`--screenshot` renders one frame (320x200, or 384x216 for the wide view,
+times `--scale`) without a window.
 
 ### `tolview`
 

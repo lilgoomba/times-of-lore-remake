@@ -2,8 +2,9 @@
 
 What the NES version (Toho, 1991) changed compared with the computer
 versions (Amiga/C64/PC, 1988) that make the game easier or nicer to
-play. **Nothing here is implemented yet**; the list is for choosing
-which ones the remake should adopt.
+play. All of them were picked for the remake (2026-12-04), plus save
+anywhere. Where each stands is in [Implementation status](#implementation-status)
+at the end.
 
 Each item: one line, a source, and a status.
 
@@ -65,3 +66,48 @@ manual" below).
   [GameFAQs](https://gamefaqs.gamespot.com/nes/587706-times-of-lore/faqs)
   (one for NES, one for PC) were not read: the site refused the fetch.
   They may confirm the "unconfirmed" items.
+
+## Implementation status
+
+Goal: the best all-round version of the game. The NES changes are the
+**Remastered** defaults; `tol --classic` or Settings > "Classic (Amiga)
+rules" switches every one of them back to the Amiga behaviour. Each has a
+setting in `~/.config/times-of-lore-remake/settings.ini` (see the README).
+
+"Modern version" marks items whose NES behaviour is unconfirmed (9, 10,
+13, 15): they are built the way a modern remake would do them, not as a
+copy of the NES.
+
+| # | Item | Setting (default) | Status |
+| --- | --- | --- | --- |
+| 1 | Pause while in menus | `pause_in_menus` (on) | **Done.** The command menu stops the world; off = Amiga (only the player stops, time runs). The game-options/pause pages always pause. Monsters will follow the same flag when they exist. |
+| 2 | Bigger view | `view` (full) | **Done.** `full` 320x200, `wide` 384x216 (16:9), `classic` the Amiga's 176x96 window (measured from `TOL.PIC`). |
+| 3 | Direct buttons | `[keys]` section; pad fixed | **Done.** Pad A attack, B command menu, Start pause; keyboard Space / Return / Esc (rebindable). Attack shows the swing only, until combat. |
+| 4 | Music | `music`, `music_volume`, `sfx_volume` | **Settings hook only.** Music playback is a separate piece of work. |
+| 5 | Dagger returns | `dagger_returns` (on) | Pending: **combat** (thrown weapons). |
+| 6 | Boots stay on after sleeping | `boots_stay_on` (on) | Pending: **items** (inventory, worn items) and resting at inns. |
+| 7 | Axe never sticks | `axe_never_sticks` (on) | Pending: **combat** (thrown weapons). |
+| 8 | Townsfolk hard to hit by accident | `protect_townspeople` (on) | Pending: **NPCs** and **combat**. Plan: attacks aimed at townsfolk need a second press, or miss them unless you face them squarely. |
+| 9 | Corner assist (modern version) | `corner_assist` (on) | **Done.** A straight move blocked by a corner slides sideways up to 2 tiles towards an opening (doorways included). Off = the Amiga's dead stop. |
+| 10 | Easier pickup (modern version) | `quick_pickup` (on) | Pending: **items**. Plan: walk over an item to take it (the Amiga needs the Take icon). Movement already has no slow start. |
+| 11 | Less travel | `fast_travel` (visited) | **Done** as fast travel (the Amiga map is kept as it is). |
+| 12 | Fewer, weaker monsters, no missiles | `difficulty` (remastered) | **Rules defined** (`settings::DifficultyRules`: spawn rate x0.6, damage x0.75, no missiles). Pending: **monsters** and **combat**. |
+| 13 | No score-based ramp (modern version) | `difficulty` | **Rule defined** (`score_ramp = false`). Pending: **score** and **monsters**. |
+| 14 | Gentler traps | `difficulty` | **Rule defined** (trap damage x0.5). Pending: **dungeons** and **traps**. |
+| 15 | Teleport between main locations (modern version) | `fast_travel` (visited) | **Done.** Pause > Fast travel goes to any town already visited (a town is unlocked by walking into it): Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the lone inn. `all` unlocks every town; `off` is the Amiga game. When items exist, the green scroll can be one more way to open it. |
+| + | Save anywhere | `save_anywhere` (on) | **Done.** 8 slots plus quick save (F5 / F9). The Amiga inn save is kept: talking in an inn offers lodging, which saves to the inn slot. With `off`, only inns save and "Load game" goes back to the last inn, as on the Amiga. |
+
+Notes:
+
+- **Towns.** Each town is a group of building placements read from
+  `AM-GAME`. The names come from matching their positions against the
+  map that ships with the game (the WHDLoad `Map` picture). Slot 14
+  (east of Hampton), slot 46 (the temple, whose lock is always refused)
+  and a few lone houses are not travel targets.
+- **Inns.** Only building piece 1 counts as an inn: Eralan's inn and the
+  lone inn. Other towns' inns may use other pieces; this needs checking
+  once NPCs (the innkeepers) are decoded. Lodging is a stand-in until
+  then: there is no innkeeper, gold or health yet.
+- **Command icons.** Talk, Examine, Inventory, Drop, Take, Use and Give
+  are in the menu. Apart from lodging and Examine (which names the place),
+  they answer "nothing here" until NPCs and items exist.
