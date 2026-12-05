@@ -118,7 +118,8 @@ pub struct Settings {
     pub view: View,
     pub fullscreen: bool,
     pub scale: u32,
-    // [audio] (read by the audio code; nothing plays yet in this module)
+    // [audio]: music = the NES soundtrack (needs the NES ROM, see
+    // audio.rs); sfx_volume is for sound effects, not built yet
     pub music: bool,
     pub music_volume: u8,
     pub sfx_volume: u8,

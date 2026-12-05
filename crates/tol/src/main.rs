@@ -4,6 +4,7 @@
 //! The program contains no game data. It reads the user's Amiga disk
 //! image (ADF) or installed Amiga files (e.g. a WHDLoad folder).
 
+mod audio;
 mod game;
 mod menu;
 mod qol;
@@ -54,6 +55,10 @@ OPTIONS:
     --config <file>       Settings file (default
                           ~/.config/times-of-lore-remake/settings.ini)
     --settings            Print the settings file path and contents, then exit
+    --nes-rom <file>      NES ROM that supplies the music (optional; default:
+                          search, see below)
+    --song <name>         Play this NES song all the time (title, intro,
+                          overworld, dungeon, town, ending, finale)
     -h, --help            Print this help
     -V, --version         Print the version and exit
 
@@ -73,6 +78,12 @@ FILES:
     The Amiga files (a .adf, or a folder with ALLDATA.CRN etc.) are searched
     in $TOL_AMIGA, ~/.local/share/times-of-lore-remake/amiga/, the program's
     folder and the current folder.
+
+    Music (optional) comes from your own NES cartridge dump, \"Times of Lore
+    (USA).nes\": the NES game's soundtrack, played by its own sound driver.
+    It is searched in $TOL_ROM, ~/.local/share/times-of-lore-remake/, the
+    program's folder and the current folder. Without it the game is silent.
+    Music on/off and volume are in the settings menu ([audio] in the file).
 ";
 
 #[derive(Debug, Default)]
@@ -98,6 +109,8 @@ struct Args {
     sets: Vec<(String, String)>,
     config: Option<PathBuf>,
     print_settings: bool,
+    nes_rom: Option<PathBuf>,
+    song: Option<tol_nes_music::Song>,
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -195,6 +208,14 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 a.sets.push((k.trim().to_string(), v.to_string()));
             }
             "--config" => a.config = Some(val()?.into()),
+            "--nes-rom" => a.nes_rom = Some(val()?.into()),
+            "--song" => {
+                let v = val()?;
+                a.song = Some(
+                    tol_nes_music::find_song(&v)
+                        .ok_or_else(|| format!("--song: unknown song {v:?}"))?,
+                )
+            }
             "--settings" => a.print_settings = true,
             other => return Err(format!("unknown option {other:?}")),
         }
@@ -380,6 +401,23 @@ impl Game {
         }
         g.update_visited();
         g
+    }
+
+    /// Where the player is, for the soundtrack.
+    pub(crate) fn place(&self) -> audio::Place {
+        if self.state.inside.is_some() {
+            audio::Place::Town
+        } else {
+            audio::Place::Overworld
+        }
+    }
+
+    /// The music settings in effect (they can change in the menu).
+    pub(crate) fn music_settings(&self) -> audio::MusicSettings {
+        audio::MusicSettings {
+            enabled: self.settings.music,
+            volume: self.settings.music_volume,
+        }
     }
 
     /// The attack button. Combat is not built yet: the player swings.
@@ -674,6 +712,11 @@ fn main() -> ExitCode {
     let loaded = load(&args);
     if args.info {
         print_info(&loaded);
+        let (_, rom, status) = audio::load_rom(args.nes_rom.as_deref());
+        match rom {
+            Some(p) => println!("NES ROM:     {} ({status})", p.display()),
+            None => println!("NES ROM:     {status}"),
+        }
         return if loaded.world.is_some() {
             ExitCode::SUCCESS
         } else {
@@ -757,7 +800,16 @@ fn main() -> ExitCode {
     for m in &messages {
         eprintln!("{m}");
     }
-    match run_window(game, &messages, &settings) {
+    let (driver, _, status) = audio::load_rom(args.nes_rom.as_deref());
+    eprintln!("tol: music: {status}");
+    let music = audio::Jukebox::new(
+        driver,
+        audio::MusicSettings {
+            enabled: settings.music,
+            volume: settings.music_volume,
+        },
+    );
+    match run_window(game, &messages, &settings, music, args.song) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("tol: {e}");
@@ -907,6 +959,8 @@ fn run_window(
     mut game: Option<Game>,
     messages: &[String],
     settings: &Settings,
+    jukebox: audio::Jukebox,
+    forced_song: Option<tol_nes_music::Song>,
 ) -> Result<(), String> {
     use sdl2::controller::{Axis, Button};
     use sdl2::event::Event;
@@ -933,6 +987,10 @@ fn run_window(
         .map_err(|e| e.to_string())?;
     let tc = canvas.texture_creator();
     let mut events = sdl.event_pump()?;
+    let (mut music, audio_msg) = audio::Music::open(&sdl, jukebox);
+    if let Some(m) = audio_msg {
+        eprintln!("tol: {m}");
+    }
     let msg = message_frame(messages);
     let (keys, warnings) = KeyMap::new(&settings.keys);
     for w in warnings {
@@ -1146,6 +1204,17 @@ fn run_window(
         if acc > tick * 10 {
             acc = tick * 10;
         }
+        let (place, music_settings) = match &game {
+            Some(g) => (g.place(), g.music_settings()),
+            None => (
+                audio::Place::Title,
+                audio::MusicSettings {
+                    enabled: settings.music,
+                    volume: settings.music_volume,
+                },
+            ),
+        };
+        music.set(Some(forced_song.unwrap_or(place.song())), music_settings);
         let img = match &mut game {
             Some(g) => {
                 while acc >= tick {
@@ -1285,6 +1354,16 @@ mod tests {
         assert!(parse_args(&argv("--pos 3")).is_err());
         assert!(parse_args(&argv("--scale 0")).is_err());
         assert!(parse_args(&argv("--amiga")).is_err());
+        assert!(parse_args(&argv("--song nope")).is_err());
+    }
+
+    #[test]
+    fn parses_music_options() {
+        let a = parse_args(&argv("--nes-rom tol.nes --song town"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.nes_rom, Some(PathBuf::from("tol.nes")));
+        assert_eq!(a.song, Some(tol_nes_music::songs::TOWN));
     }
 
     #[test]
