@@ -298,10 +298,20 @@ impl State {
 pub(crate) struct WorldTerrain<'a> {
     world: &'a Overworld,
     state: &'a mut State,
+    /// Centre tiles of monster bodies (3x3), which block the player as
+    /// occupants do in the game's grid (`$44D8`).
+    bodies: Vec<(i64, i64)>,
 }
 
 impl Terrain for WorldTerrain<'_> {
     fn attr(&self, tx: i64, ty: i64) -> u8 {
+        if self
+            .bodies
+            .iter()
+            .any(|&(x, y)| (tx - x).abs() <= 1 && (ty - y).abs() <= 1)
+        {
+            return 1;
+        }
         self.world.attr(tx, ty, self.state.inside)
     }
 
@@ -423,6 +433,7 @@ impl Game {
             &WorldTerrain {
                 world: &world,
                 state: &mut state,
+                bodies: Vec::new(),
             },
         );
         let (x, y) = free.unwrap_or((x, y));
@@ -557,6 +568,7 @@ impl Game {
                     &WorldTerrain {
                         world: &self.world,
                         state: &mut state,
+                        bodies: Vec::new(),
                     },
                 )
                 .unwrap_or((x, y));
@@ -633,9 +645,18 @@ impl Game {
         };
         self.attack = self.attack.saturating_sub(1);
         if self.collision {
+            let bodies = self
+                .combat
+                .monsters
+                .iter()
+                .flatten()
+                .filter(|m| m.dying.is_none())
+                .map(|m| (m.x, m.y))
+                .collect();
             let mut t = WorldTerrain {
                 world: &self.world,
                 state: &mut self.state,
+                bodies,
             };
             self.player
                 .step_assisted(input, &mut t, self.settings.corner_assist);
@@ -898,15 +919,26 @@ fn draw_missile(f: &mut Frame, m: combat::Missile, cx: i64, cy: i64) {
         combat::Dir::Left | combat::Dir::Right => (1, 0),
         _ => (0, 1),
     };
-    for k in -3i64..=3 {
-        let (px, py) = (x + k * dx, y + k * dy);
+    // Dark outline, then a light 2-pixel-wide blade with a brown hilt.
+    let mut put = |px: i64, py: i64, c: [u8; 3]| {
         if px >= 0 && py >= 0 && (px as usize) < f.w && (py as usize) < f.h {
-            let c = if k.abs() == 3 {
-                [120, 90, 60]
-            } else {
-                [230, 230, 240]
-            };
             f.put(px as usize, py as usize, c);
+        }
+    };
+    let (nx, ny) = (dy, dx);
+    for k in -5i64..=5 {
+        for w in -1i64..=2 {
+            put(x + k * dx + w * nx, y + k * dy + w * ny, [20, 20, 30]);
+        }
+    }
+    for k in -4i64..=4 {
+        for w in 0i64..=1 {
+            let c = if k.abs() >= 3 {
+                [150, 100, 50]
+            } else {
+                [240, 240, 250]
+            };
+            put(x + k * dx + w * nx, y + k * dy + w * ny, c);
         }
     }
 }
@@ -1641,6 +1673,7 @@ mod tests {
             let terrain = WorldTerrain {
                 world: &g.world,
                 state: &mut State::default(),
+                bodies: Vec::new(),
             };
             assert!(Player::fits(tx, ty, &terrain), "{} arrival is open", t.id);
         }

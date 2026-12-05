@@ -468,6 +468,7 @@ impl Game {
             &WorldTerrain {
                 world: &self.world,
                 state: &mut outdoors,
+                bodies: Vec::new(),
             },
         );
         match dest {

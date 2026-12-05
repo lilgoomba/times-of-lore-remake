@@ -82,17 +82,17 @@ copy of the NES.
 | --- | --- | --- | --- |
 | 1 | Pause while in menus | `pause_in_menus` (on) | **Done.** The command menu stops the world; off = Amiga (only the player stops, time runs). The game-options/pause pages always pause. Monsters will follow the same flag when they exist. |
 | 2 | Bigger view | `view` (full) | **Done.** `full` 320x200, `wide` 384x216 (16:9), `classic` the Amiga's 176x96 window (measured from `TOL.PIC`). |
-| 3 | Direct buttons | `[keys]` section; pad fixed | **Done.** Pad A attack, B command menu, Start pause; keyboard Space / Return / Esc (rebindable). Attack shows the swing only, until combat. |
+| 3 | Direct buttons | `[keys]` section; pad fixed | **Done.** Pad A attack, B command menu, Start pause; keyboard Space / Return / Esc (rebindable). |
 | 4 | Music | `music`, `music_volume`, `sfx_volume` | **Done** for music: the NES soundtrack from the player's own NES ROM (optional), overworld and town songs, on/off and volume ([nes-music.md](nes-music.md)). Pending: dungeon music (needs dungeons), sound effects. |
-| 5 | Dagger returns | `dagger_returns` (on) | Pending: **combat** (thrown weapons). |
+| 5 | Dagger returns | `dagger_returns` (on) | Pending: **items** (the thrown dagger, `$5F42`/`$5CAE`, needs the inventory; melee combat is in). |
 | 6 | Boots stay on after sleeping | `boots_stay_on` (on) | Pending: **items** (inventory, worn items) and resting at inns. |
-| 7 | Axe never sticks | `axe_never_sticks` (on) | Pending: **combat** (thrown weapons). |
-| 8 | Townsfolk hard to hit by accident | `protect_townspeople` (on) | Pending: **NPCs** and **combat**. Plan: attacks aimed at townsfolk need a second press, or miss them unless you face them squarely. |
+| 7 | Axe never sticks | `axe_never_sticks` (on) | Pending: **items** (the magic axe; on the Amiga it sticks when it hits attribute-1 tiles, `$5F10`). |
+| 8 | Townsfolk hard to hit by accident | `protect_townspeople` (on) | **Done** for the townsfolk who walk the towns by day (monster kind 12): the first strike only warns, a second one within 2 s hits. Off = Amiga (one strike hits, and hitting them is a crime that turns them hostile). The 72 placed NPCs come with step 4. |
 | 9 | Corner assist (modern version) | `corner_assist` (on) | **Done.** A straight move blocked by a corner slides sideways up to 2 tiles towards an opening (doorways included). Off = the Amiga's dead stop. |
 | 10 | Easier pickup (modern version) | `quick_pickup` (on) | Pending: **items**. Plan: walk over an item to take it (the Amiga needs the Take icon). Movement already has no slow start. |
 | 11 | Less travel | `fast_travel` (visited) | **Done** as fast travel (the Amiga map is kept as it is). |
-| 12 | Fewer, weaker monsters, no missiles | `difficulty` (remastered) | **Rules defined** (`settings::DifficultyRules`: spawn rate x0.6, damage x0.75, no missiles). Pending: **monsters** and **combat**. |
-| 13 | No score-based ramp (modern version) | `difficulty` | **Rule defined** (`score_ramp = false`). Pending: **score** and **monsters**. |
+| 12 | Fewer, weaker monsters, no missiles | `difficulty` (remastered) | **Done.** Spawn chance x0.6, damage to the player x0.75, monsters never throw. Classic = the Amiga spawner ([combat.md](combat.md)). |
+| 13 | No score-based ramp (modern version) | `difficulty` | **Done.** The Amiga raises the spawn level at 50, 200, 900 and 2000 points (`$4DB2`, confirmed in code); Remastered stays at level 0 outdoors. |
 | 14 | Gentler traps | `difficulty` | **Rule defined** (trap damage x0.5). Pending: **dungeons** and **traps**. |
 | 15 | Teleport between main locations (modern version) | `fast_travel` (visited) | **Done.** Pause > Fast travel goes to any town already visited (a town is unlocked by walking into it): Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the lone inn. `all` unlocks every town; `off` is the Amiga game. When items exist, the green scroll can be one more way to open it. |
 | + | Save anywhere | `save_anywhere` (on) | **Done.** 8 slots plus quick save (F5 / F9). The Amiga inn save is kept: talking in an inn offers lodging, which saves to the inn slot. With `off`, only inns save and "Load game" goes back to the last inn, as on the Amiga. |

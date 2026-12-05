@@ -58,17 +58,28 @@ Each step is checked against the Amiga original running in an emulator.
 - [ ] **4. NPCs and dialogue**: placement, movement, conversation,
   shops, inns
 - [ ] **5. Combat**: real-time combat, weapons, magic items, monsters,
-  damage
+  damage ([docs/combat.md](docs/combat.md))
+  - [x] Decode the Amiga rules: spawner, kinds and hit points per
+    character, score ramp, chase AI, melee reach, missile, health and
+    candle, regeneration, death, score table, drops
+  - [x] Monsters outdoors (spawn, chase, bump, die with remains), melee,
+    the monster missile, health candle + HP, death and restart from the
+    last save, score; Classic and Remastered rules
+  - [ ] Monsters in dungeons (which interiors are dungeons: `$111F2`/`$111F4`)
+  - [ ] Food and hunger, dropped items, thrown dagger/axe (need items)
+  - [ ] NPC objects (the 72 placed characters, guards and crimes, the
+    temple skeletons' respawn `$12EC`)
+  - [ ] Sound effects (hit `0x13`, death `1`), item graphics for missiles
 - [ ] **6. Quests**: quest flags, items, the main story through to the
   ending
 - [ ] **7. Remastered layer, part 2**: the NES QoL items that wait on
   the systems above (all have their setting already):
   - [ ] 5 dagger returns, 7 axe never sticks: needs combat (step 5)
   - [ ] 6 boots stay on after sleeping: needs items and inns (steps 4-5)
-  - [ ] 8 townsfolk hard to hit by accident: needs NPCs and combat
+  - [x] 8 townsfolk hard to hit by accident: the daytime townsfolk need a
+    second strike (placed NPCs still to come)
   - [ ] 10 walk-over pickup: needs items
-  - [ ] 12 fewer/weaker monsters, no missiles; 13 no score ramp: apply
-    `DifficultyRules` in the monster and score code
+  - [x] 12 fewer/weaker monsters, no missiles; 13 no score ramp
   - [ ] 14 gentler traps: needs dungeons and traps
   - [ ] Lodging with the real innkeepers (gold, health), inns of every
     town; the green scroll as an item that opens fast travel

@@ -48,7 +48,16 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   inn save, fast travel between visited towns, corner assist, a full or
   16:9 view (or the Amiga's small window), the NES button layout, and a
   settings file. See [docs/nes-qol.md](docs/nes-qol.md) for what is done
-  and what waits for combat, items and NPCs.
+  and what waits for items and NPCs.
+- **Combat** with the Amiga rules decoded from `AM-GAME`: monsters spawn
+  at the edge of the view (more and nastier as the score rises), chase
+  you and bump for damage, skeletons and beasts throw missiles, and the
+  sword takes one hit point per strike. Health is the candle and the HP
+  counter (standing still heals), kills score points, and death sends you
+  back to your last save. Remastered (the default) has fewer, weaker
+  monsters, no missiles, no score ramp and a warning before you strike a
+  townsperson; `--classic` keeps the Amiga rules. Details:
+  [docs/combat.md](docs/combat.md).
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
 - **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
   NES soundtrack (overworld and town music) by running the NES game's own
@@ -95,7 +104,7 @@ Default keys (change them in `settings.ini`, section `[keys]`):
 | Key | Gamepad | Action |
 | --- | --- | --- |
 | Arrows / WASD | d-pad, left stick | walk (8 directions) |
-| Space / Left Ctrl | A | attack (the swing; combat is not built yet) |
+| Space / Left Ctrl | A | attack: strike the first monster up to 2 tiles in front |
 | Return / Tab | B | command menu (talk, examine, inventory, drop, take, use, give, game options) |
 | Esc / P | Start | pause: resume, save, load, fast travel, settings, quit |
 | F5 / F9 | | quick save / quick load |
@@ -110,7 +119,8 @@ select, Esc (B) go back.
 tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
     [--classic] [--set KEY=VALUE] [--config FILE] [--settings] [--load SLOT]
     [--screenshot FILE [--walk DX,DY --frames N | --route LIST] [--menu PAGE]
-                       [--travel TOWN] [--save-to SLOT]] [--info] [--version]
+                       [--travel TOWN] [--save-to SLOT] [--autofight]]
+    [--score N] [--health N] [--info] [--version]
 ```
 
 **Settings** live in `~/.config/times-of-lore-remake/settings.ini`
@@ -122,6 +132,10 @@ one run only.
 `slot-1.sav` … `slot-8.sav`, `quick.sav`, and `inn.sav`, written when you
 take lodging at an inn (talk in an inn). With `save_anywhere = off` (the
 Amiga rule) only the inn saves, and F9 / "Load game" go back to it.
+
+`--score` and `--health` set the start values (to try the spawn ramp);
+`--autofight` makes the player face and strike nearby monsters during
+`--screenshot` runs.
 
 `--info` prints what was found and exits 2 if the Amiga files are missing.
 `--screenshot` renders one frame (320x200, or 384x216 for the wide view,

@@ -325,6 +325,23 @@ NPC objects (`$33F0`, types 9–11, 12.5 %) share it.
 - **Start hour [guess]:** the start hour is not traced; `tol` starts
   at hour 4.
 
+## How `tol` differs from the Amiga, and what is left
+
+- **Random numbers [guess]:** the Amiga draws random numbers in many
+  places each frame. Monster decisions use only the low bits, and those
+  repeat every 256 draws, so `tol` adds 1–4 extra draws per tick (chosen
+  by the high bits) as a stand-in for the NPC objects and scripts it
+  does not run yet. Without that, the spawner can loop on the same
+  failed placements.
+- **Blocking:** monster bodies block the player, as occupants do in the
+  game's grid.
+- **Where monsters appear:** only outdoors for now. Monsters in
+  dungeons and interiors need `$111F2`/`$111F4` (which places count as
+  dungeons) decoded.
+- **Not built yet:** food, item drops, the thrown dagger and axe, NPC
+  objects and guards, and sound effects.
+- **The missile sprite** is a placeholder blade.
+
 ## Remastered differences (NES QoL items 8, 12 and 13)
 
 | Rule | Classic | Remastered |
