@@ -50,11 +50,16 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   settings file. See [docs/nes-qol.md](docs/nes-qol.md) for what is done
   and what waits for combat, items and NPCs.
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
+- **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
+  NES soundtrack (overworld and town music) by running the NES game's own
+  sound driver on a built-in 6502 + APU. Optional: without the ROM the
+  game is silent. See [docs/nes-music.md](docs/nes-music.md).
 
 **Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
 (NES ROM parser, CHR decompressor, NES overworld decoder, see
 [docs/rom-notes.md](docs/rom-notes.md)) are from the project's first
-direction. They are kept as reference tooling and are not used by `tol`.
+direction. They are kept as reference tooling; `tol` uses `tol-rom` only
+to load the ROM for the music.
 
 ## Running
 
@@ -73,6 +78,11 @@ The AppImage starts `tol`. Without `--amiga`, the files are looked for in
 `$TOL_AMIGA`, `~/.local/share/times-of-lore-remake/amiga/`, the folder
 holding the program or AppImage, and the current folder (a `.adf` file, or
 a folder containing the game files).
+
+**Music (optional):** put your NES ROM, `Times of Lore (USA).nes`, in
+`~/.local/share/times-of-lore-remake/` (or next to the AppImage, or set
+`$TOL_ROM`, or pass `--nes-rom <file>`). `tol` then plays the NES
+soundtrack; music on/off and volume are in the settings menu.
 
 Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
 SDL2 is bundled. If FUSE is unavailable, run with
@@ -176,7 +186,7 @@ cargo build --release --locked
 
 cargo test --workspace --locked              # no game files needed
 TOL_AMIGA=/path/to/disk.adf cargo test --workspace   # plus Amiga data checks
-TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # legacy NES checks
+TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # NES checks (music, legacy)
 ```
 
 Build the AppImage (downloads linuxdeploy if needed):
@@ -206,7 +216,7 @@ Lore").
 
 ## Legacy: which NES ROM?
 
-Only needed for the legacy NES tooling (`tol-rom`, `tolview` NES mode).
+Needed for the music and the legacy NES tooling (`tol-rom`, `tolview` NES mode).
 It was analysed with *Times of Lore (USA)* (NES-5T-USA, Toho, 1991).
 `tolview --info` prints its header and hashes:
 

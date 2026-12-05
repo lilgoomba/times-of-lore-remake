@@ -38,6 +38,10 @@ Each step is checked against the Amiga original running in an emulator.
   menus), save anywhere (8 slots, quick save) plus the inn save, fast
   travel between visited towns, corner assist, full / wide / classic view,
   NES button layout and rebindable keys, difficulty rules defined
+- [x] **NES music** (`tol-nes-music`): the NES soundtrack from the
+  player's own ROM, played by the NES sound driver on an embedded 6502 +
+  2A03 APU; overworld and town music in `tol`, music on/off and volume
+  settings ([docs/nes-music.md](docs/nes-music.md))
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next

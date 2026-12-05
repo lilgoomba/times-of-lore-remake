@@ -83,7 +83,7 @@ copy of the NES.
 | 1 | Pause while in menus | `pause_in_menus` (on) | **Done.** The command menu stops the world; off = Amiga (only the player stops, time runs). The game-options/pause pages always pause. Monsters will follow the same flag when they exist. |
 | 2 | Bigger view | `view` (full) | **Done.** `full` 320x200, `wide` 384x216 (16:9), `classic` the Amiga's 176x96 window (measured from `TOL.PIC`). |
 | 3 | Direct buttons | `[keys]` section; pad fixed | **Done.** Pad A attack, B command menu, Start pause; keyboard Space / Return / Esc (rebindable). Attack shows the swing only, until combat. |
-| 4 | Music | `music`, `music_volume`, `sfx_volume` | **Settings hook only.** Music playback is a separate piece of work. |
+| 4 | Music | `music`, `music_volume`, `sfx_volume` | **Done** for music: the NES soundtrack from the player's own NES ROM (optional), overworld and town songs, on/off and volume ([nes-music.md](nes-music.md)). Pending: dungeon music (needs dungeons), sound effects. |
 | 5 | Dagger returns | `dagger_returns` (on) | Pending: **combat** (thrown weapons). |
 | 6 | Boots stay on after sleeping | `boots_stay_on` (on) | Pending: **items** (inventory, worn items) and resting at inns. |
 | 7 | Axe never sticks | `axe_never_sticks` (on) | Pending: **combat** (thrown weapons). |
