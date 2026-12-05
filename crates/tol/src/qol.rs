@@ -1,0 +1,470 @@
+//! The game's menus and the quality-of-life features built on them:
+//! saving and loading (save anywhere, quick save, the inn save), fast
+//! travel, the settings menu and the Amiga command icons. See
+//! docs/nes-qol.md for which NES change each one comes from.
+
+use crate::game::Facing;
+use crate::menu::{Action, Item, Nav, Outcome, Page};
+use crate::save::{play_time, SaveGame, Slot};
+use crate::settings::{self, FastTravel, ENTRIES};
+use crate::travel::{self, TOWNS};
+use crate::world::Inside;
+use crate::{Game, WorldTerrain};
+
+/// The building piece type of inns (Eralan's inn and the lone inn).
+const INN_PIECE: usize = 1;
+
+pub fn parse_slot(s: &str) -> Result<Slot, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "quick" => Ok(Slot::Quick),
+        "inn" => Ok(Slot::Inn),
+        n => n
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (1..=crate::save::SLOTS).contains(n))
+            .map(Slot::Numbered)
+            .ok_or_else(|| format!("slot must be 1-{}, quick or inn", crate::save::SLOTS)),
+    }
+}
+
+pub fn parse_page(s: &str) -> Result<Page, String> {
+    Ok(match s {
+        "command" => Page::Command,
+        "pause" => Page::Pause,
+        "save" => Page::Save,
+        "load" => Page::Load,
+        "travel" => Page::Travel,
+        "settings" => Page::Settings,
+        "inn" => Page::Inn,
+        _ => {
+            return Err(format!(
+                "unknown menu {s:?} (command, pause, save, load, travel, settings, inn)"
+            ))
+        }
+    })
+}
+
+impl Game {
+    /// Whether the world stands still: always in the game-options pages;
+    /// in the command menu only with `pause_in_menus` (NES QoL item 1;
+    /// on the Amiga only people stop there, monsters keep going).
+    pub(crate) fn world_paused(&self) -> bool {
+        match self.menu.stack.first() {
+            None => false,
+            Some(s) if matches!(s.page, Page::Command | Page::Inn) => self.settings.pause_in_menus,
+            Some(_) => true,
+        }
+    }
+
+    pub(crate) fn in_inn(&self) -> bool {
+        self.state
+            .inside
+            .is_some_and(|i| self.world.placements.list[i.placement].piece == INN_PIECE)
+    }
+
+    /// The town around the player, if any.
+    pub(crate) fn here(&self) -> Option<&'static travel::Town> {
+        let (tx, ty) = self.player.tile();
+        travel::town_at(&self.world, tx, ty)
+    }
+
+    pub(crate) fn update_visited(&mut self) {
+        if let Some(t) = self.here() {
+            if !self.visited.iter().any(|v| v == t.id) {
+                self.visited.push(t.id.to_string());
+                if self.settings.fast_travel != FastTravel::Off && self.visited.len() > 1 {
+                    self.state.say(format!("{}: added to fast travel.", t.name));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn place_name(&self) -> String {
+        let town = self.here().map(|t| t.name);
+        match (self.state.inside, town) {
+            (Some(_), Some(t)) if self.in_inn() => format!("{t}, the inn"),
+            (Some(_), Some(t)) => format!("{t}, indoors"),
+            (Some(_), None) => "indoors".into(),
+            (None, Some(t)) => t.to_string(),
+            (None, None) => "the wilds".into(),
+        }
+    }
+
+    pub(crate) fn open_menu(&mut self, page: Page) {
+        let (title, items) = self.page_items(page);
+        self.menu.push(page, title, items);
+    }
+
+    fn refresh_menu(&mut self) {
+        if let Some(page) = self.menu.top().map(|s| s.page) {
+            let (_, items) = self.page_items(page);
+            self.menu.refresh(items);
+        }
+    }
+
+    fn slot_value(&self, slot: Slot) -> (String, bool) {
+        let Some(dir) = &self.saves else {
+            return ("no save folder".into(), false);
+        };
+        match dir.read(slot) {
+            Ok(g) => (format!("{} {}", g.place, play_time(g.play_ticks)), true),
+            Err(_) if dir.exists(slot) => ("damaged".into(), false),
+            Err(_) => ("empty".into(), false),
+        }
+    }
+
+    fn page_items(&self, page: Page) -> (String, Vec<Item>) {
+        let s = &self.settings;
+        match page {
+            Page::Command => {
+                let talk = if self.in_inn() {
+                    "Talk to the innkeeper"
+                } else {
+                    "Talk"
+                };
+                let items = vec![
+                    Item::new(talk, Action::Command("talk")),
+                    Item::new("Examine", Action::Command("examine")),
+                    Item::new("Inventory", Action::Command("inventory")),
+                    Item::new("Drop", Action::Command("drop")),
+                    Item::new("Take", Action::Command("take")),
+                    Item::new("Use", Action::Command("use")),
+                    Item::new("Give", Action::Command("give")),
+                    Item::new("Game options", Action::Open(Page::Pause)),
+                ];
+                ("Command".into(), items)
+            }
+            Page::Pause => {
+                let mut items = vec![Item::new("Resume", Action::Close)];
+                items.push(if s.save_anywhere {
+                    Item::new("Save game", Action::Open(Page::Save))
+                } else {
+                    Item::new("Save game", Action::Open(Page::Save))
+                        .enabled(false)
+                        .help("Classic rules: take lodging at an inn to save")
+                });
+                items.push(
+                    Item::new("Load game", Action::Open(Page::Load))
+                        .help("go back to a saved game"),
+                );
+                if s.fast_travel != FastTravel::Off {
+                    items.push(
+                        Item::new("Fast travel", Action::Open(Page::Travel))
+                            .help("teleport to a main location"),
+                    );
+                }
+                items.push(Item::new("Settings", Action::Open(Page::Settings)));
+                items.push(Item::new("Quit", Action::Quit));
+                (
+                    format!(
+                        "Paused - {}  {}",
+                        self.place_name(),
+                        play_time(self.play_ticks)
+                    ),
+                    items,
+                )
+            }
+            Page::Save => {
+                let items = Slot::all()
+                    .into_iter()
+                    .filter(|&sl| sl != Slot::Inn)
+                    .map(|sl| {
+                        let (v, _) = self.slot_value(sl);
+                        Item::new(sl.label(), Action::SaveTo(sl))
+                            .value(v)
+                            .enabled(self.saves.is_some())
+                    })
+                    .collect();
+                ("Save game".into(), items)
+            }
+            Page::Load => {
+                let items = Slot::all()
+                    .into_iter()
+                    .map(|sl| {
+                        let (v, ok) = self.slot_value(sl);
+                        let it = Item::new(sl.label(), Action::LoadFrom(sl))
+                            .value(v)
+                            .enabled(ok);
+                        if sl == Slot::Inn {
+                            it.help("your last night at an inn")
+                        } else {
+                            it
+                        }
+                    })
+                    .collect();
+                ("Load game".into(), items)
+            }
+            Page::Travel => {
+                let here = self.here().map(|t| t.id);
+                let items = TOWNS
+                    .iter()
+                    .map(|t| {
+                        let known = s.fast_travel == FastTravel::All
+                            || self.visited.iter().any(|v| v == t.id);
+                        let label = if known { t.name } else { "???" };
+                        let value = if here == Some(t.id) {
+                            "here"
+                        } else if known {
+                            ""
+                        } else {
+                            "not visited"
+                        };
+                        Item::new(label, Action::TravelTo(t.id))
+                            .value(value)
+                            .enabled(known && here != Some(t.id))
+                    })
+                    .collect();
+                ("Fast travel".into(), items)
+            }
+            Page::Settings => {
+                let mut items = vec![
+                    Item::new("Remastered defaults", Action::RemasteredPreset)
+                        .help("Amiga game with all the NES improvements"),
+                    Item::new("Classic (Amiga) rules", Action::ClassicPreset)
+                        .help("every improvement off: the 1988 Amiga game"),
+                ];
+                for e in ENTRIES {
+                    let v = s.get(e.key).unwrap_or_default();
+                    let editable = !e.options.is_empty();
+                    let help = if editable {
+                        e.help.to_string()
+                    } else {
+                        "change keys in settings.ini".into()
+                    };
+                    items.push(
+                        Item::new(e.label, Action::Setting(e.key))
+                            .value(v)
+                            .help(help)
+                            .enabled(editable),
+                    );
+                }
+                ("Settings (Left/Right to change)".into(), items)
+            }
+            Page::Inn => {
+                let items = vec![
+                    Item::new("Ask for lodging", Action::Lodge)
+                        .help("a night's rest; the game is saved at the inn"),
+                    Item::new("Goodbye", Action::Close),
+                ];
+                ("Innkeeper".into(), items)
+            }
+        }
+    }
+
+    /// A key press while the menu is open.
+    pub(crate) fn menu_nav(&mut self, n: Nav) {
+        match self.menu.nav(n) {
+            Outcome::Act(a, dir) => self.act(a, dir),
+            Outcome::None | Outcome::Closed => {}
+        }
+    }
+
+    fn act(&mut self, a: Action, dir: i32) {
+        match a {
+            Action::Close => self.menu.close(),
+            Action::Open(p) => self.open_menu(p),
+            Action::Command(c) => self.command(c),
+            Action::SaveTo(slot) => {
+                self.save_to(slot);
+                self.menu.close();
+            }
+            Action::LoadFrom(slot) => {
+                self.load_from(slot);
+                self.menu.close();
+            }
+            Action::TravelTo(id) => {
+                self.travel_to(id);
+                self.menu.close();
+            }
+            Action::Setting(key) => {
+                self.settings.cycle(key, dir);
+                self.settings_changed();
+            }
+            Action::ClassicPreset => {
+                self.settings = self.settings.with_classic_rules();
+                self.settings_changed();
+            }
+            Action::RemasteredPreset => {
+                self.settings = self.settings.with_remastered_rules();
+                self.settings_changed();
+            }
+            Action::Lodge => {
+                self.menu.close();
+                self.lodge();
+            }
+            Action::Quit => self.quit = true,
+        }
+    }
+
+    fn settings_changed(&mut self) {
+        if let Some(p) = &self.settings_path {
+            if let Err(e) = settings::save(&self.settings, p) {
+                self.state.say(format!("Settings not saved: {e}"));
+            }
+        }
+        self.refresh_menu();
+    }
+
+    /// The Amiga command icons. Most need systems that are not built yet
+    /// (NPCs, items); they say so.
+    fn command(&mut self, c: &str) {
+        self.menu.close();
+        match c {
+            "talk" if self.in_inn() => self.open_menu(Page::Inn),
+            "talk" => self.state.say("There is no one close enough to talk to."),
+            "examine" => {
+                let m = format!("You look around: {}.", self.place_name());
+                self.state.say(m);
+            }
+            "inventory" => self.state.say("Your pouch is empty."),
+            "drop" => self.state.say("You have nothing to drop."),
+            "take" => self.state.say("There is nothing here to take."),
+            "use" => self.state.say("You have nothing to use."),
+            "give" => self.state.say("You have nothing to give."),
+            _ => {}
+        }
+    }
+
+    /// Lodging at an inn: rest and save to the inn slot, as the Amiga
+    /// game does. (Gold and health are not in the remake yet.)
+    pub(crate) fn lodge(&mut self) {
+        if !self.in_inn() {
+            self.state.say("You can only take lodging at an inn.");
+            return;
+        }
+        match self.write_slot(Slot::Inn) {
+            Ok(()) => self
+                .state
+                .say("You rest for the night. The game is saved at the inn."),
+            Err(e) => self.state.say(format!("Could not save: {e}")),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> SaveGame {
+        let p = self.player;
+        SaveGame {
+            x: p.x,
+            y: p.y,
+            facing: match p.facing {
+                Facing::Down => 0,
+                Facing::Up => 1,
+                Facing::Left => 2,
+                Facing::Right => 3,
+            },
+            character: self.character,
+            inside: self
+                .state
+                .inside
+                .map(|i| (self.world.placements.list[i.placement].slot, i.layer)),
+            visited: self.visited.clone(),
+            play_ticks: self.play_ticks,
+            place: self.place_name(),
+        }
+    }
+
+    pub(crate) fn restore(&mut self, g: &SaveGame) {
+        self.player.x = g.x;
+        self.player.y = g.y;
+        self.player.walk = 0;
+        self.player.facing = match g.facing {
+            1 => Facing::Up,
+            2 => Facing::Left,
+            3 => Facing::Right,
+            _ => Facing::Down,
+        };
+        self.character = g.character.min(2);
+        self.state.inside = g.inside.and_then(|(slot, layer)| {
+            let i = self
+                .world
+                .placements
+                .list
+                .iter()
+                .position(|p| p.slot == slot)?;
+            Some(Inside {
+                placement: i,
+                layer: layer.min(self.world.layers(i).saturating_sub(1)),
+            })
+        });
+        self.visited = g.visited.clone();
+        self.play_ticks = g.play_ticks;
+    }
+
+    fn write_slot(&self, slot: Slot) -> Result<(), String> {
+        let dir = self.saves.as_ref().ok_or("no folder for saved games")?;
+        dir.write(slot, &self.snapshot())
+    }
+
+    pub(crate) fn save_to(&mut self, slot: Slot) {
+        if !self.settings.save_anywhere && slot != Slot::Inn {
+            self.state
+                .say("Classic rules: take lodging at an inn to save.");
+            return;
+        }
+        match self.write_slot(slot) {
+            Ok(()) => self.state.say(format!("Game saved: {}.", slot.label())),
+            Err(e) => self.state.say(format!("Could not save: {e}")),
+        }
+    }
+
+    pub(crate) fn load_from(&mut self, slot: Slot) {
+        let r = self
+            .saves
+            .as_ref()
+            .ok_or_else(|| "no folder for saved games".to_string())
+            .and_then(|d| d.read(slot));
+        match r {
+            Ok(g) => {
+                self.restore(&g);
+                self.state.say(format!("Game loaded: {}.", slot.label()));
+            }
+            Err(e) => self.state.say(format!("Could not load: {e}")),
+        }
+    }
+
+    /// F5: quick save (or, with classic rules, a reminder).
+    pub(crate) fn quick_save(&mut self) {
+        self.save_to(Slot::Quick);
+    }
+
+    /// F9: quick load; with classic rules the Amiga's "Load game",
+    /// which goes back to the last inn.
+    pub(crate) fn quick_load(&mut self) {
+        let slot = if self.settings.save_anywhere {
+            Slot::Quick
+        } else {
+            Slot::Inn
+        };
+        self.load_from(slot);
+    }
+
+    pub(crate) fn travel_to(&mut self, id: &str) {
+        let Some(t) = travel::town(id) else { return };
+        if self.settings.fast_travel == FastTravel::Off {
+            return;
+        }
+        if self.settings.fast_travel == FastTravel::Visited && !self.visited.iter().any(|v| v == id)
+        {
+            self.state.say("You have not been there yet.");
+            return;
+        }
+        let mut outdoors = crate::State::default();
+        let dest = travel::arrival(
+            &self.world,
+            t,
+            &WorldTerrain {
+                world: &self.world,
+                state: &mut outdoors,
+            },
+        );
+        match dest {
+            Some((x, y)) => {
+                self.player.x = x;
+                self.player.y = y;
+                self.player.walk = 0;
+                self.state.inside = None;
+                self.state.say(format!("You travel to {}.", t.name));
+            }
+            None => self.state.say(format!("The way to {} is lost.", t.name)),
+        }
+    }
+}

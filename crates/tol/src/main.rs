@@ -5,12 +5,18 @@
 //! image (ADF) or installed Amiga files (e.g. a WHDLoad folder).
 
 mod game;
+mod menu;
+mod qol;
 mod romfont;
+mod save;
+mod settings;
+mod travel;
 mod world;
 
-use game::{
-    camera, integer_scale, nearest_free, Facing, Free, Input, Player, Terrain, VIEW_H, VIEW_W,
-};
+use game::{camera, integer_scale, nearest_free, Facing, Free, Input, Player, Terrain};
+use menu::{Menu, Nav, Page};
+use save::{SaveDir, Slot};
+use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tol_amiga::maps::Attr;
@@ -37,14 +43,31 @@ OPTIONS:
     --walk <dx,dy>        With --screenshot: walk this way first...
     --frames <n>          ...for n ticks (50 per second)
     --route <list>        With --screenshot: several walks, e.g. -1,0:60;0,1:20
+    --menu <page>         With --screenshot: open a menu (command, pause, save,
+                          load, travel, settings, inn)
+    --load <slot>         Start from a saved game (1-8, quick or inn)
+    --travel <town>       With --screenshot: fast travel first (eralan, lankwell,
+                          rhyder, treela, hampton, canestor, lone-inn)
+    --save-to <slot>      With --screenshot: save after walking (inn = lodge)
+    --classic             Amiga rules: every NES improvement off (not saved)
+    --set <key=value>     Override one setting for this run (see settings.ini)
+    --config <file>       Settings file (default
+                          ~/.config/times-of-lore-remake/settings.ini)
+    --settings            Print the settings file path and contents, then exit
     -h, --help            Print this help
     -V, --version         Print the version and exit
 
-KEYS:
-    Arrows / WASD / gamepad   walk
-    1 2 3   character         C     collision on/off
-    F1      show collision    F12   save screenshot
-    Esc     quit
+KEYS (defaults; change them in settings.ini):
+    Arrows / WASD / pad   walk            Space / pad A    attack
+    Return / Tab / pad B  command menu    Esc / P / Start  pause, game options
+    F5 quick save   F9 quick load   F11 fullscreen   F12 screenshot
+    In menus: arrows to choose, Left/Right change a setting, Return or
+    Space to select, Esc to go back.
+    Debug: 1 2 3 character, C collision on/off, F1 show collision
+
+SAVED GAMES:
+    ~/.local/share/times-of-lore-remake/saves/ (slots 1-8, quick save, and
+    the inn save made when you take lodging at an inn)
 
 FILES:
     The Amiga files (a .adf, or a folder with ALLDATA.CRN etc.) are searched
@@ -67,6 +90,14 @@ struct Args {
     route: Vec<(Input, u32)>,
     dump_sprites: Option<PathBuf>,
     buildings: bool,
+    menu: Option<Page>,
+    travel: Option<String>,
+    save_to: Option<Slot>,
+    load: Option<Slot>,
+    classic: bool,
+    sets: Vec<(String, String)>,
+    config: Option<PathBuf>,
+    print_settings: bool,
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -146,6 +177,25 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
             "--buildings" => a.buildings = true,
+            "--menu" => a.menu = Some(qol::parse_page(&val()?)?),
+            "--travel" => {
+                let t = val()?;
+                travel::town(&t).ok_or_else(|| format!("unknown town {t:?}"))?;
+                a.travel = Some(t);
+            }
+            "--save-to" => a.save_to = Some(qol::parse_slot(&val()?)?),
+            "--load" => a.load = Some(qol::parse_slot(&val()?)?),
+            "--classic" => a.classic = true,
+            "--set" => {
+                let v = val()?;
+                let (k, v) = v
+                    .split_once('=')
+                    .ok_or_else(|| format!("--set {v:?}: expected key=value"))?;
+                Settings::default().set(k.trim(), v)?;
+                a.sets.push((k.trim().to_string(), v.to_string()));
+            }
+            "--config" => a.config = Some(val()?.into()),
+            "--settings" => a.print_settings = true,
             other => return Err(format!("unknown option {other:?}")),
         }
     }
@@ -201,7 +251,7 @@ const MESSAGE_TICKS: u32 = 150;
 
 /// Where the player is, besides the position: outdoors or in a building.
 #[derive(Debug, Clone, Default)]
-struct State {
+pub(crate) struct State {
     inside: Option<Inside>,
     message: Option<(String, u32)>,
 }
@@ -214,7 +264,7 @@ impl State {
 
 /// The world as the player's [`Terrain`], applying the door and stairs
 /// rules of `AM-GAME` to `state`.
-struct WorldTerrain<'a> {
+pub(crate) struct WorldTerrain<'a> {
     world: &'a Overworld,
     state: &'a mut State,
 }
@@ -273,17 +323,30 @@ impl Terrain for WorldTerrain<'_> {
     }
 }
 
-struct Game {
+/// How long the attack pose shows, in ticks.
+const ATTACK_TICKS: u32 = 12;
+
+pub(crate) struct Game {
     world: Overworld,
     player: Player,
     state: State,
     character: usize,
     collision: bool,
     show_collision: bool,
+    settings: Settings,
+    /// Where menu changes to the settings are written.
+    settings_path: Option<PathBuf>,
+    saves: Option<SaveDir>,
+    menu: Menu,
+    /// Ids of the towns visited (fast travel).
+    visited: Vec<String>,
+    play_ticks: u64,
+    attack: u32,
+    quit: bool,
 }
 
 impl Game {
-    fn new(world: Overworld, args: &Args) -> Game {
+    fn new(world: Overworld, args: &Args, settings: Settings) -> Game {
         let (x, y) = args.pos.unwrap_or(DEFAULT_START);
         let mut state = State::default();
         let free = nearest_free(
@@ -296,23 +359,55 @@ impl Game {
             },
         );
         let (x, y) = free.unwrap_or((x, y));
-        Game {
+        let mut g = Game {
             world,
             player: Player::new(x, y),
             state,
             character: args.character,
             collision: !args.free,
             show_collision: args.show_collision,
+            settings,
+            settings_path: args.config.clone().or_else(settings::default_path),
+            saves: SaveDir::default_dir(),
+            menu: Menu::default(),
+            visited: Vec::new(),
+            play_ticks: 0,
+            attack: 0,
+            quit: false,
+        };
+        if let Some(slot) = args.load {
+            g.load_from(slot);
+        }
+        g.update_visited();
+        g
+    }
+
+    /// The attack button. Combat is not built yet: the player swings.
+    fn attack(&mut self) {
+        if self.attack == 0 {
+            self.attack = ATTACK_TICKS;
         }
     }
 
     fn tick(&mut self, input: Input) {
+        if self.world_paused() {
+            return;
+        }
+        // Time runs; the player stands while a menu is open.
+        self.play_ticks += 1;
+        let input = if self.menu.is_open() || self.attack > 0 {
+            Input::default()
+        } else {
+            input
+        };
+        self.attack = self.attack.saturating_sub(1);
         if self.collision {
             let mut t = WorldTerrain {
                 world: &self.world,
                 state: &mut self.state,
             };
-            self.player.step(input, &mut t);
+            self.player
+                .step_assisted(input, &mut t, self.settings.corner_assist);
         } else {
             self.player.step(input, &mut Free);
         }
@@ -329,6 +424,7 @@ impl Game {
                 self.state.say("You leave.");
             }
         }
+        self.update_visited();
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);
             if *t == 0 {
@@ -337,7 +433,34 @@ impl Game {
         }
     }
 
+    /// Frame size for the current view setting.
+    fn frame_size(&self) -> (usize, usize) {
+        self.settings.view.frame_size()
+    }
+
+    /// The whole picture: the world (in the Amiga's small window with the
+    /// classic view), the status line, the message line and any menu.
     fn draw(&mut self, f: &mut Frame) {
+        let (vw, vh) = self.settings.view.window();
+        if (vw, vh) == (f.w, f.h) {
+            self.draw_world(f);
+        } else {
+            let mut sub = Frame::new(vw, vh);
+            self.draw_world(&mut sub);
+            f.fill_rect(0, 0, f.w, f.h, [52, 48, 60]);
+            let (x0, y0) = ((f.w - vw) / 2, (f.h - vh) / 2);
+            f.fill_rect(x0 - 2, y0 - 2, vw + 4, vh + 4, [120, 110, 100]);
+            for y in 0..vh {
+                let s = y * vw * 3;
+                let d = ((y0 + y) * f.w + x0) * 3;
+                f.px[d..d + vw * 3].copy_from_slice(&sub.px[s..s + vw * 3]);
+            }
+        }
+        self.draw_hud(f);
+        self.menu.draw(f);
+    }
+
+    fn draw_world(&mut self, f: &mut Frame) {
         let p = self.player;
         let inside = self.state.inside;
         let (ww, wh) = self.world.size();
@@ -349,7 +472,11 @@ impl Game {
         let (_, ty) = p.tile();
         let body_bottom = (ty + 2) * game::TILE_PX;
         if let Some(cells) = self.world.players.get(self.character) {
-            let (idx, mirror) = sprite_cell(p.facing, p.walk);
+            let (idx, mirror) = if self.attack > 0 {
+                attack_cell(p.facing)
+            } else {
+                sprite_cell(p.facing, p.walk)
+            };
             if let Some(s) = cells.get(idx.min(cells.len().saturating_sub(1))) {
                 let sx = p.x - cx - s.w as i64 / 2;
                 let sy = body_bottom - cy - s.bottom() as i64;
@@ -364,6 +491,11 @@ impl Game {
                 [255, 255, 0],
             );
         }
+    }
+
+    fn draw_hud(&mut self, f: &mut Frame) {
+        let p = self.player;
+        let inside = self.state.inside;
         f.fill_rect(0, 0, f.w, 9, [0, 0, 0]);
         let place = match inside {
             Some(ins) => {
@@ -373,7 +505,10 @@ impl Game {
                     pl.slot, pl.piece, ins.layer
                 )
             }
-            None => "outdoors".into(),
+            None => match self.here() {
+                Some(t) => format!("outdoors, {}", t.name),
+                None => "outdoors".into(),
+            },
         };
         let (tx, ty) = p.tile();
         let hud = format!(
@@ -427,8 +562,19 @@ fn sprite_cell(f: Facing, walk: u32) -> (usize, bool) {
     }
 }
 
+/// The attack pose for a facing: cells 16-19 (down, up, right, left,
+/// the same order as the walk cycles; read off the sprite sheet).
+fn attack_cell(f: Facing) -> (usize, bool) {
+    match f {
+        Facing::Down => (16, false),
+        Facing::Up => (17, false),
+        Facing::Right => (18, false),
+        Facing::Left => (19, false),
+    }
+}
+
 fn message_frame(lines: &[String]) -> Frame {
-    let mut f = Frame::new(VIEW_W * 2, VIEW_H * 2);
+    let mut f = Frame::new(game::VIEW_W * 2, game::VIEW_H * 2);
     f.text(8, 8, "Times of Lore remake - tol", [255, 220, 120]);
     for (i, l) in lines.iter().enumerate() {
         f.text(8, 24 + i * 10, l, [220, 220, 220]);
@@ -490,6 +636,41 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let settings_path = args.config.clone().or_else(settings::default_path);
+    let mut settings = match &settings_path {
+        Some(p) => {
+            let (s, warnings) = settings::load(p);
+            for w in warnings {
+                eprintln!("tol: {w}");
+            }
+            s
+        }
+        None => Settings::default(),
+    };
+    if args.classic {
+        settings = settings.with_classic_rules();
+    }
+    for (k, v) in &args.sets {
+        if let Err(e) = settings.set(k, v) {
+            eprintln!("tol: --set {k}: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    if let Some(s) = args.scale {
+        settings.scale = s;
+    }
+    if args.print_settings {
+        match &settings_path {
+            Some(p) => println!("# {}", p.display()),
+            None => println!("# (no settings folder: $HOME is not set)"),
+        }
+        print!("{}", settings.to_ini());
+        println!(
+            "\n# In effect for this difficulty: {:?}",
+            settings.difficulty.rules()
+        );
+        return ExitCode::SUCCESS;
+    }
     let loaded = load(&args);
     if args.info {
         print_info(&loaded);
@@ -523,7 +704,7 @@ fn main() -> ExitCode {
             None => ExitCode::from(2),
         };
     }
-    let mut game = world.map(|w| Game::new(w, &args));
+    let mut game = world.map(|w| Game::new(w, &args, settings.clone()));
     if let Some(out) = &args.screenshot {
         let frame = match &mut game {
             Some(g) => {
@@ -535,7 +716,24 @@ fn main() -> ExitCode {
                         g.tick(input);
                     }
                 }
-                let mut f = Frame::new(VIEW_W, VIEW_H);
+                if let Some(t) = &args.travel {
+                    g.travel_to(t);
+                }
+                match args.save_to {
+                    Some(Slot::Inn) => g.lodge(),
+                    Some(slot) => g.save_to(slot),
+                    None => {}
+                }
+                if let Some(p) = args.menu {
+                    if matches!(p, Page::Pause | Page::Command) {
+                        g.open_menu(p);
+                    } else {
+                        g.open_menu(Page::Pause);
+                        g.open_menu(p);
+                    }
+                }
+                let (w, h) = g.frame_size();
+                let mut f = Frame::new(w, h);
                 g.draw(&mut f);
                 f
             }
@@ -559,7 +757,7 @@ fn main() -> ExitCode {
     for m in &messages {
         eprintln!("{m}");
     }
-    match run_window(game, &messages, args.scale.unwrap_or(3)) {
+    match run_window(game, &messages, &settings) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("tol: {e}");
@@ -658,26 +856,76 @@ impl Controls {
     }
 }
 
-fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result<(), String> {
+/// The keyboard bindings from the settings, as SDL keycodes.
+struct KeyMap {
+    up: Vec<sdl2::keyboard::Keycode>,
+    down: Vec<sdl2::keyboard::Keycode>,
+    left: Vec<sdl2::keyboard::Keycode>,
+    right: Vec<sdl2::keyboard::Keycode>,
+    attack: Vec<sdl2::keyboard::Keycode>,
+    command: Vec<sdl2::keyboard::Keycode>,
+    pause: Vec<sdl2::keyboard::Keycode>,
+    quick_save: Vec<sdl2::keyboard::Keycode>,
+    quick_load: Vec<sdl2::keyboard::Keycode>,
+}
+
+impl KeyMap {
+    fn new(k: &settings::Keys) -> (KeyMap, Vec<String>) {
+        use sdl2::keyboard::Keycode;
+        let mut warnings = Vec::new();
+        let mut keys = |name: &str, list: &str| -> Vec<Keycode> {
+            let v: Vec<Keycode> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter_map(|n| {
+                    let k = Keycode::from_name(n);
+                    if k.is_none() {
+                        warnings.push(format!("settings: key {n:?} for {name} is not a key name"));
+                    }
+                    k
+                })
+                .collect();
+            v
+        };
+        let m = KeyMap {
+            up: keys("up", &k.up),
+            down: keys("down", &k.down),
+            left: keys("left", &k.left),
+            right: keys("right", &k.right),
+            attack: keys("attack", &k.attack),
+            command: keys("command", &k.command),
+            pause: keys("pause", &k.pause),
+            quick_save: keys("quick_save", &k.quick_save),
+            quick_load: keys("quick_load", &k.quick_load),
+        };
+        (m, warnings)
+    }
+}
+
+fn run_window(
+    mut game: Option<Game>,
+    messages: &[String],
+    settings: &Settings,
+) -> Result<(), String> {
     use sdl2::controller::{Axis, Button};
     use sdl2::event::Event;
     use sdl2::keyboard::Keycode;
     use sdl2::pixels::PixelFormatEnum;
+    use sdl2::video::FullscreenType;
 
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let gc = sdl.game_controller().ok();
     let mut pads = Vec::new();
-    let window = video
-        .window(
-            "Times of Lore remake",
-            VIEW_W as u32 * scale,
-            VIEW_H as u32 * scale,
-        )
-        .position_centered()
-        .resizable()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let (vw, vh) = settings.view.frame_size();
+    let scale = settings.scale;
+    let mut window = video.window("Times of Lore remake", vw as u32 * scale, vh as u32 * scale);
+    window.position_centered().resizable();
+    if settings.fullscreen {
+        window.fullscreen_desktop();
+    }
+    let window = window.build().map_err(|e| e.to_string())?;
     let mut canvas = window
         .into_canvas()
         .present_vsync()
@@ -686,12 +934,16 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
     let tc = canvas.texture_creator();
     let mut events = sdl.event_pump()?;
     let msg = message_frame(messages);
-    let mut frame = Frame::new(VIEW_W, VIEW_H);
-    let (fw, fh) = if game.is_some() {
-        (VIEW_W, VIEW_H)
-    } else {
-        (msg.w, msg.h)
+    let (keys, warnings) = KeyMap::new(&settings.keys);
+    for w in warnings {
+        eprintln!("tol: {w}");
+    }
+    let size = |g: &Option<Game>| match g {
+        Some(g) => g.frame_size(),
+        None => (msg.w, msg.h),
     };
+    let (mut fw, mut fh) = size(&game);
+    let mut frame = Frame::new(fw, fh);
     let mut texture = tc
         .create_texture_streaming(PixelFormatEnum::RGB24, fw as u32, fh as u32)
         .map_err(|e| e.to_string())?;
@@ -702,58 +954,99 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
     let mut shot = 0;
     'main: loop {
         for ev in events.poll_iter() {
+            // Menu navigation shared by keys and buttons.
+            let nav = |k: Keycode| -> Option<Nav> {
+                if keys.up.contains(&k) {
+                    Some(Nav::Up)
+                } else if keys.down.contains(&k) {
+                    Some(Nav::Down)
+                } else if keys.left.contains(&k) {
+                    Some(Nav::Left)
+                } else if keys.right.contains(&k) {
+                    Some(Nav::Right)
+                } else if keys.attack.contains(&k) || keys.command.contains(&k) {
+                    Some(Nav::Confirm)
+                } else if keys.pause.contains(&k) {
+                    Some(Nav::Back)
+                } else {
+                    None
+                }
+            };
             match ev {
                 Event::Quit { .. } => break 'main,
                 Event::KeyDown {
                     keycode: Some(k),
                     repeat,
                     ..
-                } => match k {
-                    Keycode::Escape => break 'main,
-                    Keycode::Left | Keycode::A => ctl.left = true,
-                    Keycode::Right | Keycode::D => ctl.right = true,
-                    Keycode::Up | Keycode::W => ctl.up = true,
-                    Keycode::Down | Keycode::S => ctl.down = true,
-                    _ if repeat => {}
-                    Keycode::Num1 | Keycode::Num2 | Keycode::Num3 => {
-                        if let Some(g) = &mut game {
-                            g.character = match k {
-                                Keycode::Num1 => 0,
-                                Keycode::Num2 => 1,
-                                _ => 2,
-                            };
+                } => {
+                    let Some(g) = &mut game else {
+                        if k == Keycode::Escape {
+                            break 'main;
+                        }
+                        continue;
+                    };
+                    if keys.left.contains(&k) {
+                        ctl.left = true;
+                    }
+                    if keys.right.contains(&k) {
+                        ctl.right = true;
+                    }
+                    if keys.up.contains(&k) {
+                        ctl.up = true;
+                    }
+                    if keys.down.contains(&k) {
+                        ctl.down = true;
+                    }
+                    if g.menu.is_open() {
+                        if let Some(n) = nav(k) {
+                            g.menu_nav(n);
+                        }
+                        continue;
+                    }
+                    if repeat {
+                        continue;
+                    }
+                    if keys.pause.contains(&k) {
+                        g.open_menu(Page::Pause);
+                    } else if keys.command.contains(&k) {
+                        g.open_menu(Page::Command);
+                    } else if keys.attack.contains(&k) {
+                        g.attack();
+                    } else if keys.quick_save.contains(&k) {
+                        g.quick_save();
+                    } else if keys.quick_load.contains(&k) {
+                        g.quick_load();
+                    } else {
+                        match k {
+                            Keycode::Num1 | Keycode::Num2 | Keycode::Num3 => {
+                                g.character = match k {
+                                    Keycode::Num1 => 0,
+                                    Keycode::Num2 => 1,
+                                    _ => 2,
+                                };
+                            }
+                            Keycode::C => g.collision = !g.collision,
+                            Keycode::F1 => g.show_collision = !g.show_collision,
+                            _ => {}
                         }
                     }
-                    Keycode::C => {
-                        if let Some(g) = &mut game {
-                            g.collision = !g.collision;
-                        }
-                    }
-                    Keycode::F1 => {
-                        if let Some(g) = &mut game {
-                            g.show_collision = !g.show_collision;
-                        }
-                    }
-                    Keycode::F12 => {
-                        shot += 1;
-                        let name = format!("tol-{shot:03}.png");
-                        let f = if game.is_some() { &frame } else { &msg };
-                        match f.save_png(Path::new(&name)) {
-                            Ok(()) => println!("saved {name}"),
-                            Err(e) => eprintln!("screenshot failed: {e}"),
-                        }
-                    }
-                    _ => {}
-                },
+                }
                 Event::KeyUp {
                     keycode: Some(k), ..
-                } => match k {
-                    Keycode::Left | Keycode::A => ctl.left = false,
-                    Keycode::Right | Keycode::D => ctl.right = false,
-                    Keycode::Up | Keycode::W => ctl.up = false,
-                    Keycode::Down | Keycode::S => ctl.down = false,
-                    _ => {}
-                },
+                } => {
+                    if keys.left.contains(&k) {
+                        ctl.left = false;
+                    }
+                    if keys.right.contains(&k) {
+                        ctl.right = false;
+                    }
+                    if keys.up.contains(&k) {
+                        ctl.up = false;
+                    }
+                    if keys.down.contains(&k) {
+                        ctl.down = false;
+                    }
+                }
                 Event::ControllerDeviceAdded { which, .. } => {
                     if let Some(gc) = &gc {
                         if let Ok(p) = gc.open(which) {
@@ -772,6 +1065,33 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
                         Button::DPadDown => ctl.pad.dy = v,
                         _ => {}
                     }
+                    let Some(g) = &mut game else { continue };
+                    if !down {
+                        continue;
+                    }
+                    // NES layout (QoL item 3): A attack, B command menu,
+                    // Start pause / game options.
+                    if g.menu.is_open() {
+                        let n = match button {
+                            Button::DPadUp => Some(Nav::Up),
+                            Button::DPadDown => Some(Nav::Down),
+                            Button::DPadLeft => Some(Nav::Left),
+                            Button::DPadRight => Some(Nav::Right),
+                            Button::A => Some(Nav::Confirm),
+                            Button::B | Button::Start => Some(Nav::Back),
+                            _ => None,
+                        };
+                        if let Some(n) = n {
+                            g.menu_nav(n);
+                        }
+                    } else {
+                        match button {
+                            Button::A => g.attack(),
+                            Button::B => g.open_menu(Page::Command),
+                            Button::Start => g.open_menu(Page::Pause),
+                            _ => {}
+                        }
+                    }
                 }
                 Event::ControllerAxisMotion { axis, value, .. } => match axis {
                     Axis::LeftX => ctl.stick.0 = value,
@@ -780,6 +1100,45 @@ fn run_window(mut game: Option<Game>, messages: &[String], scale: u32) -> Result
                 },
                 _ => {}
             }
+            if let Event::KeyDown {
+                keycode: Some(k),
+                repeat: false,
+                ..
+            } = ev
+            {
+                match k {
+                    Keycode::F11 => {
+                        let w = canvas.window_mut();
+                        let next = if w.fullscreen_state() == FullscreenType::Off {
+                            FullscreenType::Desktop
+                        } else {
+                            FullscreenType::Off
+                        };
+                        let _ = w.set_fullscreen(next);
+                    }
+                    Keycode::F12 => {
+                        shot += 1;
+                        let name = format!("tol-{shot:03}.png");
+                        let f = if game.is_some() { &frame } else { &msg };
+                        match f.save_png(Path::new(&name)) {
+                            Ok(()) => println!("saved {name}"),
+                            Err(e) => eprintln!("screenshot failed: {e}"),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if game.as_ref().is_some_and(|g| g.quit) {
+            break 'main;
+        }
+        // The view setting may have changed in the menu.
+        if size(&game) != (fw, fh) {
+            (fw, fh) = size(&game);
+            frame = Frame::new(fw, fh);
+            texture = tc
+                .create_texture_streaming(PixelFormatEnum::RGB24, fw as u32, fh as u32)
+                .map_err(|e| e.to_string())?;
         }
         let now = std::time::Instant::now();
         acc += now - last;
@@ -851,6 +1210,72 @@ mod tests {
             vec![(Input { dx: -1, dy: 0 }, 60), (Input { dx: 0, dy: 1 }, 20)]
         );
         assert!(a.free);
+    }
+
+    #[test]
+    fn parses_qol_options() {
+        let a = parse_args(&argv(
+            "--classic --set view=wide --load quick --menu travel --travel rhyder --save-to inn",
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(a.classic);
+        assert_eq!(a.sets, vec![("view".to_string(), "wide".to_string())]);
+        assert_eq!(a.load, Some(Slot::Quick));
+        assert_eq!(a.menu, Some(Page::Travel));
+        assert_eq!(a.travel.as_deref(), Some("rhyder"));
+        assert_eq!(a.save_to, Some(Slot::Inn));
+        assert!(parse_args(&argv("--set view=huge")).is_err());
+        assert!(parse_args(&argv("--set nothing")).is_err());
+        assert!(parse_args(&argv("--load 9")).is_err());
+        assert!(parse_args(&argv("--travel atlantis")).is_err());
+        assert!(parse_args(&argv("--menu bogus")).is_err());
+    }
+
+    /// With the real game files (TOL_AMIGA set): fast travel reaches
+    /// every town, saves round-trip, menus pause the world as set.
+    #[test]
+    fn qol_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut settings = Settings::default();
+        settings.fast_travel = settings::FastTravel::All;
+        let mut g = Game::new(world, &Args::default(), settings);
+        let dir = std::env::temp_dir().join(format!("tol-qol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        g.saves = Some(SaveDir(dir.clone()));
+        g.settings_path = None;
+        assert_eq!(g.here().map(|t| t.id), Some("eralan"));
+        for t in travel::TOWNS {
+            g.travel_to(t.id);
+            assert_eq!(g.here().map(|h| h.id), Some(t.id), "arrived at {}", t.id);
+            let (tx, ty) = g.player.tile();
+            let terrain = WorldTerrain {
+                world: &g.world,
+                state: &mut State::default(),
+            };
+            assert!(Player::fits(tx, ty, &terrain), "{} arrival is open", t.id);
+        }
+        g.tick(Input::default());
+        g.save_to(Slot::Numbered(2));
+        let saved = g.snapshot();
+        g.travel_to("eralan");
+        g.load_from(Slot::Numbered(2));
+        assert_eq!(g.snapshot(), saved);
+        // Menus: the world stops (Remastered) or only the player stops.
+        let t0 = g.play_ticks;
+        g.open_menu(Page::Command);
+        g.tick(Input { dx: 1, dy: 0 });
+        assert_eq!(g.play_ticks, t0);
+        g.settings.pause_in_menus = false;
+        let x0 = g.player.x;
+        g.tick(Input { dx: 1, dy: 0 });
+        assert_eq!((g.play_ticks, g.player.x), (t0 + 1, x0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

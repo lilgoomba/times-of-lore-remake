@@ -1,0 +1,594 @@
+//! Player settings, kept in `settings.ini` in the config folder
+//! (`$XDG_CONFIG_HOME/times-of-lore-remake/`, normally
+//! `~/.config/times-of-lore-remake/`).
+//!
+//! The defaults are the "Remastered" game: the Amiga original with the
+//! quality-of-life changes of the NES version switched on (see
+//! `docs/nes-qol.md`). `--classic` (or the settings menu) switches all of
+//! them back to the Amiga behaviour.
+//!
+//! The file is a plain INI file: `[section]` headers, `key = value`
+//! lines and `#` comments. Unknown keys are reported and ignored, so an
+//! older or newer file still loads.
+
+use std::path::{Path, PathBuf};
+
+/// Difficulty preset. Remastered takes the NES changes (fewer, weaker
+/// monsters without missiles, no score-based ramp, gentler traps);
+/// Classic keeps the Amiga rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Remastered,
+    Classic,
+}
+
+/// The numbers the monster, combat and trap code will use; see
+/// [`Difficulty::rules`]. Not used yet: monsters, combat and traps are
+/// not built (ROADMAP steps 4-6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DifficultyRules {
+    /// Multiplier on the random monster spawn rate (`$12F8`).
+    pub spawn_rate: f32,
+    /// Multiplier on the damage monsters deal.
+    pub monster_damage: f32,
+    /// Whether monsters may throw missiles (skeletons' daggers etc.).
+    pub enemy_missiles: bool,
+    /// Whether a rising score brings more and harder monsters.
+    pub score_ramp: bool,
+    /// Multiplier on the damage of dungeon pressure-plate traps.
+    pub trap_damage: f32,
+}
+
+impl Difficulty {
+    pub fn rules(self) -> DifficultyRules {
+        match self {
+            // NES QoL items 12, 13 and 14. The NES values are not
+            // measured; these are sensible modern numbers.
+            Difficulty::Remastered => DifficultyRules {
+                spawn_rate: 0.6,
+                monster_damage: 0.75,
+                enemy_missiles: false,
+                score_ramp: false,
+                trap_damage: 0.5,
+            },
+            Difficulty::Classic => DifficultyRules {
+                spawn_rate: 1.0,
+                monster_damage: 1.0,
+                enemy_missiles: true,
+                score_ramp: true,
+                trap_damage: 1.0,
+            },
+        }
+    }
+}
+
+/// How much of the world is on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// The whole 320x200 screen (NES QoL item 2).
+    Full,
+    /// 384x216, 16:9.
+    Wide,
+    /// The Amiga's small play window (176x96, as cut out of `TOL.PIC`).
+    Classic,
+}
+
+impl View {
+    /// Size of the frame the game renders.
+    pub fn frame_size(self) -> (usize, usize) {
+        match self {
+            View::Full | View::Classic => (320, 200),
+            View::Wide => (384, 216),
+        }
+    }
+    /// Size of the part of the frame that shows the world.
+    pub fn window(self) -> (usize, usize) {
+        match self {
+            View::Full => (320, 200),
+            View::Wide => (384, 216),
+            View::Classic => (176, 96),
+        }
+    }
+}
+
+/// Fast travel between the main locations (NES QoL items 11 and 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastTravel {
+    Off,
+    /// Only to places already visited (the default).
+    Visited,
+    /// To every main location.
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    // [game]
+    pub difficulty: Difficulty,
+    pub fast_travel: FastTravel,
+    pub save_anywhere: bool,
+    pub pause_in_menus: bool,
+    pub corner_assist: bool,
+    pub quick_pickup: bool,
+    pub dagger_returns: bool,
+    pub boots_stay_on: bool,
+    pub axe_never_sticks: bool,
+    pub protect_townspeople: bool,
+    // [video]
+    pub view: View,
+    pub fullscreen: bool,
+    pub scale: u32,
+    // [audio] (read by the audio code; nothing plays yet in this module)
+    pub music: bool,
+    pub music_volume: u8,
+    pub sfx_volume: u8,
+    // [keys]: SDL key names, comma separated
+    pub keys: Keys,
+}
+
+/// Keyboard bindings as SDL key names (e.g. `Up`, `W`, `Space`,
+/// `Return`, `F5`). The gamepad is fixed for now: A attacks, B opens the
+/// command menu, Start pauses (NES QoL item 3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keys {
+    pub up: String,
+    pub down: String,
+    pub left: String,
+    pub right: String,
+    pub attack: String,
+    pub command: String,
+    pub pause: String,
+    pub quick_save: String,
+    pub quick_load: String,
+}
+
+impl Default for Keys {
+    fn default() -> Keys {
+        Keys {
+            up: "Up,W".into(),
+            down: "Down,S".into(),
+            left: "Left,A".into(),
+            right: "Right,D".into(),
+            attack: "Space,Left Ctrl".into(),
+            command: "Return,Tab".into(),
+            pause: "Escape,P".into(),
+            quick_save: "F5".into(),
+            quick_load: "F9".into(),
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            difficulty: Difficulty::Remastered,
+            fast_travel: FastTravel::Visited,
+            save_anywhere: true,
+            pause_in_menus: true,
+            corner_assist: true,
+            quick_pickup: true,
+            dagger_returns: true,
+            boots_stay_on: true,
+            axe_never_sticks: true,
+            protect_townspeople: true,
+            view: View::Full,
+            fullscreen: false,
+            scale: 3,
+            music: true,
+            music_volume: 80,
+            sfx_volume: 80,
+            keys: Keys::default(),
+        }
+    }
+}
+
+/// One setting as shown in the menu and stored in the file.
+pub struct Entry {
+    pub section: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The values the menu cycles through; empty = free text (keys).
+    pub options: &'static [&'static str],
+    pub help: &'static str,
+}
+
+const ON_OFF: &[&str] = &["on", "off"];
+const VOLUME: &[&str] = &[
+    "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100",
+];
+
+pub const ENTRIES: &[Entry] = &[
+    Entry { section: "game", key: "difficulty", label: "Difficulty", options: &["remastered", "classic"], help: "remastered: fewer, weaker monsters, no missiles, no score ramp, gentler traps (NES); classic: Amiga" },
+    Entry { section: "game", key: "fast_travel", label: "Fast travel", options: &["visited", "all", "off"], help: "teleport between the main towns: visited ones only, all, or off (Amiga)" },
+    Entry { section: "game", key: "save_anywhere", label: "Save anywhere", options: ON_OFF, help: "off: save only by lodging at an inn (Amiga)" },
+    Entry { section: "game", key: "pause_in_menus", label: "Pause in menus", options: ON_OFF, help: "the whole game stops while a menu is open (NES); off: only people stop" },
+    Entry { section: "game", key: "corner_assist", label: "Corner assist", options: ON_OFF, help: "slide around corners and into doorways instead of stopping dead" },
+    Entry { section: "game", key: "quick_pickup", label: "Quick pickup", options: ON_OFF, help: "walk over items to pick them up (needs items, not built yet)" },
+    Entry { section: "game", key: "dagger_returns", label: "Dagger returns", options: ON_OFF, help: "a thrown dagger comes back by itself (needs combat)" },
+    Entry { section: "game", key: "boots_stay_on", label: "Boots stay on", options: ON_OFF, help: "magic boots are kept on after sleeping (needs items)" },
+    Entry { section: "game", key: "axe_never_sticks", label: "Axe never sticks", options: ON_OFF, help: "the magic axe never gets stuck in trees (needs combat)" },
+    Entry { section: "game", key: "protect_townspeople", label: "Protect townsfolk", options: ON_OFF, help: "townspeople are hard to hit by accident (needs NPCs and combat)" },
+    Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "classic"], help: "full screen 320x200 (NES), wide 16:9, or the Amiga's small window" },
+    Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
+    Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
+    Entry { section: "audio", key: "music", label: "Music", options: ON_OFF, help: "background music" },
+    Entry { section: "audio", key: "music_volume", label: "Music volume", options: VOLUME, help: "0-100" },
+    Entry { section: "audio", key: "sfx_volume", label: "Sound volume", options: VOLUME, help: "0-100" },
+    Entry { section: "keys", key: "up", label: "Key: up", options: &[], help: "" },
+    Entry { section: "keys", key: "down", label: "Key: down", options: &[], help: "" },
+    Entry { section: "keys", key: "left", label: "Key: left", options: &[], help: "" },
+    Entry { section: "keys", key: "right", label: "Key: right", options: &[], help: "" },
+    Entry { section: "keys", key: "attack", label: "Key: attack", options: &[], help: "" },
+    Entry { section: "keys", key: "command", label: "Key: command menu", options: &[], help: "" },
+    Entry { section: "keys", key: "pause", label: "Key: pause", options: &[], help: "" },
+    Entry { section: "keys", key: "quick_save", label: "Key: quick save", options: &[], help: "" },
+    Entry { section: "keys", key: "quick_load", label: "Key: quick load", options: &[], help: "" },
+];
+
+fn on_off(b: bool) -> String {
+    if b { "on" } else { "off" }.into()
+}
+
+fn parse_bool(v: &str) -> Result<bool, String> {
+    match v.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        _ => Err(format!("expected on or off, got {v:?}")),
+    }
+}
+
+impl Settings {
+    /// The Amiga original: every QoL change off, classic difficulty and view.
+    pub fn classic() -> Settings {
+        Settings {
+            difficulty: Difficulty::Classic,
+            fast_travel: FastTravel::Off,
+            save_anywhere: false,
+            pause_in_menus: false,
+            corner_assist: false,
+            quick_pickup: false,
+            dagger_returns: false,
+            boots_stay_on: false,
+            axe_never_sticks: false,
+            protect_townspeople: false,
+            view: View::Classic,
+            ..Settings::default()
+        }
+    }
+
+    /// These settings with the Amiga rules: the classic preset, keeping
+    /// the player's keys, window and audio settings.
+    pub fn with_classic_rules(&self) -> Settings {
+        Settings {
+            keys: self.keys.clone(),
+            scale: self.scale,
+            fullscreen: self.fullscreen,
+            music: self.music,
+            music_volume: self.music_volume,
+            sfx_volume: self.sfx_volume,
+            ..Settings::classic()
+        }
+    }
+
+    /// The Remastered defaults, keeping keys, window and audio settings.
+    pub fn with_remastered_rules(&self) -> Settings {
+        Settings {
+            keys: self.keys.clone(),
+            scale: self.scale,
+            fullscreen: self.fullscreen,
+            music: self.music,
+            music_volume: self.music_volume,
+            sfx_volume: self.sfx_volume,
+            ..Settings::default()
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        let k = &self.keys;
+        Some(match key {
+            "difficulty" => match self.difficulty {
+                Difficulty::Remastered => "remastered",
+                Difficulty::Classic => "classic",
+            }
+            .into(),
+            "fast_travel" => match self.fast_travel {
+                FastTravel::Off => "off",
+                FastTravel::Visited => "visited",
+                FastTravel::All => "all",
+            }
+            .into(),
+            "save_anywhere" => on_off(self.save_anywhere),
+            "pause_in_menus" => on_off(self.pause_in_menus),
+            "corner_assist" => on_off(self.corner_assist),
+            "quick_pickup" => on_off(self.quick_pickup),
+            "dagger_returns" => on_off(self.dagger_returns),
+            "boots_stay_on" => on_off(self.boots_stay_on),
+            "axe_never_sticks" => on_off(self.axe_never_sticks),
+            "protect_townspeople" => on_off(self.protect_townspeople),
+            "view" => match self.view {
+                View::Full => "full",
+                View::Wide => "wide",
+                View::Classic => "classic",
+            }
+            .into(),
+            "fullscreen" => on_off(self.fullscreen),
+            "scale" => self.scale.to_string(),
+            "music" => on_off(self.music),
+            "music_volume" => self.music_volume.to_string(),
+            "sfx_volume" => self.sfx_volume.to_string(),
+            "up" => k.up.clone(),
+            "down" => k.down.clone(),
+            "left" => k.left.clone(),
+            "right" => k.right.clone(),
+            "attack" => k.attack.clone(),
+            "command" => k.command.clone(),
+            "pause" => k.pause.clone(),
+            "quick_save" => k.quick_save.clone(),
+            "quick_load" => k.quick_load.clone(),
+            _ => return None,
+        })
+    }
+
+    pub fn set(&mut self, key: &str, v: &str) -> Result<(), String> {
+        let v = v.trim();
+        let vol = |v: &str| {
+            v.parse::<u8>()
+                .ok()
+                .filter(|&n| n <= 100)
+                .ok_or_else(|| format!("expected 0-100, got {v:?}"))
+        };
+        match key {
+            "difficulty" => {
+                self.difficulty = match v.to_ascii_lowercase().as_str() {
+                    "remastered" => Difficulty::Remastered,
+                    "classic" | "amiga" => Difficulty::Classic,
+                    _ => return Err(format!("expected remastered or classic, got {v:?}")),
+                }
+            }
+            "fast_travel" => {
+                self.fast_travel = match v.to_ascii_lowercase().as_str() {
+                    "off" => FastTravel::Off,
+                    "visited" => FastTravel::Visited,
+                    "all" => FastTravel::All,
+                    _ => return Err(format!("expected visited, all or off, got {v:?}")),
+                }
+            }
+            "save_anywhere" => self.save_anywhere = parse_bool(v)?,
+            "pause_in_menus" => self.pause_in_menus = parse_bool(v)?,
+            "corner_assist" => self.corner_assist = parse_bool(v)?,
+            "quick_pickup" => self.quick_pickup = parse_bool(v)?,
+            "dagger_returns" => self.dagger_returns = parse_bool(v)?,
+            "boots_stay_on" => self.boots_stay_on = parse_bool(v)?,
+            "axe_never_sticks" => self.axe_never_sticks = parse_bool(v)?,
+            "protect_townspeople" => self.protect_townspeople = parse_bool(v)?,
+            "view" => {
+                self.view = match v.to_ascii_lowercase().as_str() {
+                    "full" => View::Full,
+                    "wide" => View::Wide,
+                    "classic" | "amiga" => View::Classic,
+                    _ => return Err(format!("expected full, wide or classic, got {v:?}")),
+                }
+            }
+            "fullscreen" => self.fullscreen = parse_bool(v)?,
+            "scale" => {
+                self.scale = v
+                    .parse()
+                    .ok()
+                    .filter(|s| (1..=16).contains(s))
+                    .ok_or_else(|| format!("expected 1-16, got {v:?}"))?
+            }
+            "music" => self.music = parse_bool(v)?,
+            "music_volume" => self.music_volume = vol(v)?,
+            "sfx_volume" => self.sfx_volume = vol(v)?,
+            "up" | "down" | "left" | "right" | "attack" | "command" | "pause" | "quick_save"
+            | "quick_load" => {
+                if v.is_empty() {
+                    return Err("a key binding needs at least one key".into());
+                }
+                let k = &mut self.keys;
+                let slot = match key {
+                    "up" => &mut k.up,
+                    "down" => &mut k.down,
+                    "left" => &mut k.left,
+                    "right" => &mut k.right,
+                    "attack" => &mut k.attack,
+                    "command" => &mut k.command,
+                    "pause" => &mut k.pause,
+                    "quick_save" => &mut k.quick_save,
+                    _ => &mut k.quick_load,
+                };
+                *slot = v.to_string();
+            }
+            _ => return Err(format!("unknown setting {key:?}")),
+        }
+        Ok(())
+    }
+
+    /// Steps a setting to its next (`dir > 0`) or previous option.
+    pub fn cycle(&mut self, key: &str, dir: i32) {
+        let Some(e) = ENTRIES.iter().find(|e| e.key == key) else {
+            return;
+        };
+        if e.options.is_empty() {
+            return;
+        }
+        let cur = self.get(key).unwrap_or_default();
+        let n = e.options.len() as i32;
+        let i = e.options.iter().position(|o| *o == cur).unwrap_or(0) as i32;
+        let next = e.options[(i + dir).rem_euclid(n) as usize];
+        let _ = self.set(key, next);
+    }
+
+    /// Parses an INI text on top of the defaults. Returns the settings
+    /// and warnings for lines that were ignored.
+    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut warnings = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with('[') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                warnings.push(format!("line {}: expected key = value", n + 1));
+                continue;
+            };
+            if let Err(e) = s.set(k.trim(), v) {
+                warnings.push(format!("line {}: {}: {e}", n + 1, k.trim()));
+            }
+        }
+        (s, warnings)
+    }
+
+    /// The INI text for these settings, with a comment per setting.
+    pub fn to_ini(&self) -> String {
+        let mut out = String::from(
+            "# Times of Lore remake settings. Edit freely; unknown keys are ignored.\n\
+             # The defaults are the \"Remastered\" game (Amiga plus the NES\n\
+             # quality-of-life changes); run `tol --classic` for the Amiga rules.\n",
+        );
+        let mut section = "";
+        for e in ENTRIES {
+            if e.section != section {
+                section = e.section;
+                out.push_str(&format!("\n[{section}]\n"));
+                if section == "keys" {
+                    out.push_str("# SDL key names, comma separated. Gamepad: A attack, B command menu, Start pause.\n");
+                }
+            }
+            if !e.help.is_empty() {
+                let opts = if e.options.is_empty() || e.options == VOLUME {
+                    String::new()
+                } else {
+                    format!(" ({})", e.options.join(" | "))
+                };
+                out.push_str(&format!("# {}{opts}\n", e.help));
+            }
+            out.push_str(&format!(
+                "{} = {}\n",
+                e.key,
+                self.get(e.key).unwrap_or_default()
+            ));
+        }
+        out
+    }
+}
+
+/// `$XDG_CONFIG_HOME/times-of-lore-remake` or `~/.config/times-of-lore-remake`.
+pub fn config_dir() -> Option<PathBuf> {
+    xdg_dir("XDG_CONFIG_HOME", ".config")
+}
+
+/// `$XDG_DATA_HOME/times-of-lore-remake` or `~/.local/share/times-of-lore-remake`.
+pub fn data_dir() -> Option<PathBuf> {
+    xdg_dir("XDG_DATA_HOME", ".local/share")
+}
+
+fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+    let base = std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))?;
+    Some(base.join("times-of-lore-remake"))
+}
+
+pub fn default_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("settings.ini"))
+}
+
+/// Loads the settings file. A missing file gives the defaults (and is
+/// created, so the player can find and edit it).
+pub fn load(path: &Path) -> (Settings, Vec<String>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let (s, w) = Settings::parse(&text);
+            let w = w
+                .into_iter()
+                .map(|m| format!("{}: {m}", path.display()))
+                .collect();
+            (s, w)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let s = Settings::default();
+            let w = save(&s, path).err().into_iter().collect();
+            (s, w)
+        }
+        Err(e) => (
+            Settings::default(),
+            vec![format!("{}: {e}", path.display())],
+        ),
+    }
+}
+
+pub fn save(s: &Settings, path: &Path) -> Result<(), String> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    std::fs::write(path, s.to_ini()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_remastered() {
+        let s = Settings::default();
+        assert_eq!(s.difficulty, Difficulty::Remastered);
+        assert!(s.pause_in_menus && s.corner_assist && s.save_anywhere);
+        assert_eq!(s.fast_travel, FastTravel::Visited);
+        assert!(!Difficulty::Remastered.rules().enemy_missiles);
+        assert!(Difficulty::Classic.rules().score_ramp);
+        let c = Settings::classic();
+        assert!(!c.pause_in_menus && !c.save_anywhere);
+        assert_eq!(c.view, View::Classic);
+    }
+
+    #[test]
+    fn ini_round_trip() {
+        let mut s = Settings::classic();
+        s.music_volume = 30;
+        s.keys.attack = "X".into();
+        let (t, w) = Settings::parse(&s.to_ini());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(t, s);
+        for e in ENTRIES {
+            assert!(Settings::default().get(e.key).is_some(), "{}", e.key);
+        }
+    }
+
+    #[test]
+    fn parse_reports_bad_lines() {
+        let (s, w) =
+            Settings::parse("[game]\ndifficulty = classic\nbogus = 1\nview = huge\nnot a pair\n");
+        assert_eq!(s.difficulty, Difficulty::Classic);
+        assert_eq!(s.view, View::Full);
+        assert_eq!(w.len(), 3, "{w:?}");
+    }
+
+    #[test]
+    fn cycling() {
+        let mut s = Settings::default();
+        s.cycle("view", 1);
+        assert_eq!(s.view, View::Wide);
+        s.cycle("view", -1);
+        s.cycle("view", -1);
+        assert_eq!(s.view, View::Classic);
+        s.cycle("corner_assist", 1);
+        assert!(!s.corner_assist);
+        s.cycle("music_volume", 1);
+        assert_eq!(s.music_volume, 90);
+    }
+
+    #[test]
+    fn file_is_created() {
+        let d = std::env::temp_dir().join(format!("tol-settings-{}", std::process::id()));
+        let p = d.join("settings.ini");
+        let _ = std::fs::remove_dir_all(&d);
+        let (s, w) = load(&p);
+        assert!(w.is_empty());
+        assert_eq!(s, Settings::default());
+        assert!(p.is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

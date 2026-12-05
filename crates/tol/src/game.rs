@@ -163,6 +163,65 @@ impl Player {
     }
 }
 
+impl Player {
+    /// [`Player::step`] with corner assist (NES QoL item 9, a modern
+    /// version): when a straight move is blocked but the way is open one
+    /// or two tiles to the side (a corner, a gap, a doorway the body is
+    /// not lined up with), the player slides sideways towards it instead
+    /// of stopping dead. Diagonal moves already slide along walls.
+    pub fn step_assisted(&mut self, input: Input, t: &mut impl Terrain, assist: bool) -> bool {
+        let moved = self.step(input, t);
+        if moved || !assist {
+            return moved;
+        }
+        let dx = input.dx.signum() as i64;
+        let dy = input.dy.signum() as i64;
+        if (dx != 0) == (dy != 0) {
+            return false;
+        }
+        let (tx, ty) = self.tile();
+        let passable = |a: Option<u8>| a.is_some_and(|a| Attr::from_value(a) != Attr::Blocked);
+        // Offsets (in tiles, across the direction of travel), nearest first;
+        // on a tie, the side the body is already leaning to.
+        let lean = if dx != 0 {
+            self.y.rem_euclid(TILE_PX) >= TILE_PX / 2
+        } else {
+            self.x.rem_euclid(TILE_PX) >= TILE_PX / 2
+        };
+        let order: [i64; 4] = if lean { [1, -1, 2, -2] } else { [-1, 1, -2, 2] };
+        for off in order {
+            let open = if dx != 0 {
+                // The edge column two tiles ahead, rows shifted by `off`,
+                // and the column the body would slide through.
+                passable(row_attr(t, tx + 2 * dx, ty + off, 0, 1))
+                    && passable(row_attr(t, tx + dx, ty + off, 0, 1))
+            } else {
+                passable(row_attr(t, tx + off, ty + 2 * dy, 1, 0))
+                    && passable(row_attr(t, tx + off, ty + dy, 1, 0))
+            };
+            if !open {
+                continue;
+            }
+            let (sx, sy) = if dx != 0 {
+                (0, off.signum())
+            } else {
+                (off.signum(), 0)
+            };
+            let mut moved = false;
+            for _ in 0..SPEED {
+                if self.nudge(sx, sy, t) {
+                    moved = true;
+                }
+            }
+            if moved {
+                self.walk = self.walk.wrapping_add(1);
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// Top-left world pixel of a `view_w` x `view_h` view centred on (x, y),
 /// kept inside a `world_w` x `world_h` world (centred if the world is
 /// smaller than the view).
@@ -313,6 +372,33 @@ mod tests {
         }
         assert!(m.doors > 0);
         assert_eq!(p.tile().0, 18);
+    }
+
+    #[test]
+    fn corner_assist_lines_up_with_doors() {
+        // One row too low for the door: blocked without assist (above),
+        // slides up into line and walks through with it.
+        let mut m = map();
+        let mut p = Player::new(16 * 8 + 4, 12 * 8 + 4);
+        for _ in 0..60 {
+            p.step_assisted(Input { dx: 1, dy: 0 }, &mut m, true);
+        }
+        assert!(m.doors > 0);
+        assert!(p.tile().0 >= 20, "walked through: {:?}", p.tile());
+        // Without assist it is the plain rule.
+        let mut m = map();
+        let mut p = Player::new(16 * 8 + 4, 12 * 8 + 4);
+        for _ in 0..60 {
+            p.step_assisted(Input { dx: 1, dy: 0 }, &mut m, false);
+        }
+        assert_eq!(p.tile().0, 18);
+        // Far from any opening, assist does nothing.
+        let mut m = map();
+        let mut p = Player::new(16 * 8 + 4, 30 * 8 + 4);
+        for _ in 0..60 {
+            p.step_assisted(Input { dx: 1, dy: 0 }, &mut m, true);
+        }
+        assert_eq!(p.tile(), (18, 30));
     }
 
     #[test]

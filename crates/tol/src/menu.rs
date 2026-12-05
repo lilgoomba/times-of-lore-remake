@@ -1,0 +1,313 @@
+//! On-screen menus: a stack of pages, each a list of items. The game
+//! (`main.rs`) builds the pages and carries out the actions; this module
+//! only handles moving the cursor and drawing.
+
+use crate::save::Slot;
+use crate::world::Frame;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// The Amiga icon bar: talk, examine, inventory, drop, take, use,
+    /// give, game options.
+    Command,
+    /// Game options / pause (Start).
+    Pause,
+    Save,
+    Load,
+    Travel,
+    Settings,
+    /// Talking to the innkeeper (stand-in until NPCs exist).
+    Inn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Close,
+    Open(Page),
+    /// A command icon (`talk`, `examine`, ...).
+    Command(&'static str),
+    SaveTo(Slot),
+    LoadFrom(Slot),
+    TravelTo(&'static str),
+    /// Cycle a setting (`settings::ENTRIES` key).
+    Setting(&'static str),
+    ClassicPreset,
+    RemasteredPreset,
+    Lodge,
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub label: String,
+    /// Shown right-aligned (a setting's value, a slot's contents).
+    pub value: String,
+    pub action: Action,
+    pub enabled: bool,
+    /// One line shown under the menu when the item is selected.
+    pub help: String,
+}
+
+impl Item {
+    pub fn new(label: impl Into<String>, action: Action) -> Item {
+        Item {
+            label: label.into(),
+            value: String::new(),
+            action,
+            enabled: true,
+            help: String::new(),
+        }
+    }
+    pub fn value(mut self, v: impl Into<String>) -> Item {
+        self.value = v.into();
+        self
+    }
+    pub fn help(mut self, h: impl Into<String>) -> Item {
+        self.help = h.into();
+        self
+    }
+    pub fn enabled(mut self, e: bool) -> Item {
+        self.enabled = e;
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub page: Page,
+    pub title: String,
+    pub items: Vec<Item>,
+    pub sel: usize,
+    /// First visible item (for long lists).
+    pub top: usize,
+}
+
+/// What the player pressed while a menu is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Back,
+}
+
+/// What the game should do after a key press in a menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    None,
+    /// Run the selected item's action; `dir` is -1 for Left on a
+    /// setting, else 1.
+    Act(Action, i32),
+    /// The last page was closed.
+    Closed,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Menu {
+    pub stack: Vec<Screen>,
+}
+
+impl Menu {
+    pub fn is_open(&self) -> bool {
+        !self.stack.is_empty()
+    }
+
+    pub fn top(&self) -> Option<&Screen> {
+        self.stack.last()
+    }
+
+    pub fn push(&mut self, page: Page, title: impl Into<String>, items: Vec<Item>) {
+        let sel = items.iter().position(|i| i.enabled).unwrap_or(0);
+        self.stack.push(Screen {
+            page,
+            title: title.into(),
+            items,
+            sel,
+            top: 0,
+        });
+    }
+
+    /// Replaces the items of the top page (after a change), keeping the
+    /// cursor.
+    pub fn refresh(&mut self, items: Vec<Item>) {
+        if let Some(s) = self.stack.last_mut() {
+            s.sel = s.sel.min(items.len().saturating_sub(1));
+            s.items = items;
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.stack.clear();
+    }
+
+    pub fn nav(&mut self, n: Nav) -> Outcome {
+        let Some(s) = self.stack.last_mut() else {
+            return Outcome::None;
+        };
+        let len = s.items.len();
+        match n {
+            Nav::Up | Nav::Down if len > 0 => {
+                let d = if n == Nav::Up { len - 1 } else { 1 };
+                for _ in 0..len {
+                    s.sel = (s.sel + d) % len;
+                    if s.items[s.sel].enabled {
+                        break;
+                    }
+                }
+                Outcome::None
+            }
+            Nav::Left | Nav::Right => match s.items.get(s.sel) {
+                Some(i) if i.enabled && matches!(i.action, Action::Setting(_)) => {
+                    Outcome::Act(i.action.clone(), if n == Nav::Left { -1 } else { 1 })
+                }
+                _ => Outcome::None,
+            },
+            Nav::Confirm => match s.items.get(s.sel) {
+                Some(i) if i.enabled => Outcome::Act(i.action.clone(), 1),
+                _ => Outcome::None,
+            },
+            Nav::Back => {
+                self.stack.pop();
+                if self.stack.is_empty() {
+                    Outcome::Closed
+                } else {
+                    Outcome::None
+                }
+            }
+            _ => Outcome::None,
+        }
+    }
+
+    /// Draws the top page in a box in the middle of the frame.
+    pub fn draw(&mut self, f: &mut Frame) {
+        let Some(s) = self.stack.last_mut() else {
+            return;
+        };
+        const CW: usize = 6;
+        const LH: usize = 10;
+        let max_rows = (f.h.saturating_sub(50) / LH).max(3);
+        if s.sel < s.top {
+            s.top = s.sel;
+        }
+        if s.sel >= s.top + max_rows {
+            s.top = s.sel + 1 - max_rows;
+        }
+        let rows = s.items.len().min(max_rows);
+        let label_w = s.items.iter().map(|i| i.label.len()).max().unwrap_or(0);
+        let value_w = s.items.iter().map(|i| i.value.len()).max().unwrap_or(0);
+        let inner = (label_w + if value_w > 0 { value_w + 2 } else { 0 })
+            .max(s.title.len())
+            .max(16);
+        let w = (inner * CW + 20).min(f.w - 4);
+        let h = rows * LH + 24;
+        let x0 = (f.w - w) / 2;
+        let y0 = (f.h.saturating_sub(h + 12)) / 2;
+        dim(f);
+        f.fill_rect(x0, y0, w, h, [24, 20, 36]);
+        border(f, x0, y0, w, h, [200, 170, 90]);
+        f.text(x0 + 8, y0 + 5, &s.title, [255, 220, 120]);
+        for (row, i) in s.items.iter().enumerate().skip(s.top).take(rows) {
+            let y = y0 + 18 + (row - s.top) * LH;
+            let selected = row == s.sel;
+            if selected {
+                f.fill_rect(x0 + 3, y - 2, w - 6, LH, [70, 55, 100]);
+                f.text(x0 + 4, y, ">", [255, 255, 255]);
+            }
+            let c = if !i.enabled {
+                [110, 110, 110]
+            } else if selected {
+                [255, 255, 255]
+            } else {
+                [210, 210, 210]
+            };
+            f.text(x0 + 12, y, &i.label, c);
+            if !i.value.is_empty() {
+                let vx = x0 + w - 8 - i.value.len() * CW;
+                f.text(vx, y, &i.value, if i.enabled { [150, 220, 255] } else { c });
+            }
+        }
+        if s.items.len() > rows {
+            let more = format!("{}/{}", s.sel + 1, s.items.len());
+            f.text(x0 + w - 8 - more.len() * CW, y0 + 5, &more, [160, 160, 160]);
+        }
+        if let Some(i) = s.items.get(s.sel) {
+            if !i.help.is_empty() {
+                let max = (f.w - 8) / CW;
+                let mut help = i.help.clone();
+                help.truncate(max);
+                let y = (y0 + h + 4).min(f.h - 9);
+                f.fill_rect(0, y - 1, f.w, 9, [0, 0, 0]);
+                f.text(4, y, &help, [200, 200, 160]);
+            }
+        }
+    }
+}
+
+/// Darkens the whole frame (behind a menu).
+pub fn dim(f: &mut Frame) {
+    for p in f.px.iter_mut() {
+        *p /= 2;
+    }
+}
+
+fn border(f: &mut Frame, x: usize, y: usize, w: usize, h: usize, c: [u8; 3]) {
+    f.fill_rect(x, y, w, 1, c);
+    f.fill_rect(x, y + h - 1, w, 1, c);
+    f.fill_rect(x, y, 1, h, c);
+    f.fill_rect(x + w - 1, y, 1, h, c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu() -> Menu {
+        let mut m = Menu::default();
+        m.push(
+            Page::Pause,
+            "Paused",
+            vec![
+                Item::new("Resume", Action::Close),
+                Item::new("Save", Action::Open(Page::Save)).enabled(false),
+                Item::new("View", Action::Setting("view")).value("full"),
+            ],
+        );
+        m
+    }
+
+    #[test]
+    fn skips_disabled_items() {
+        let mut m = menu();
+        assert_eq!(m.top().unwrap().sel, 0);
+        m.nav(Nav::Down);
+        assert_eq!(m.top().unwrap().sel, 2);
+        m.nav(Nav::Down);
+        assert_eq!(m.top().unwrap().sel, 0);
+        m.nav(Nav::Up);
+        assert_eq!(m.top().unwrap().sel, 2);
+    }
+
+    #[test]
+    fn actions_and_back() {
+        let mut m = menu();
+        assert_eq!(m.nav(Nav::Confirm), Outcome::Act(Action::Close, 1));
+        assert_eq!(m.nav(Nav::Left), Outcome::None);
+        m.nav(Nav::Up);
+        assert_eq!(m.nav(Nav::Left), Outcome::Act(Action::Setting("view"), -1));
+        m.push(Page::Save, "Save", vec![]);
+        assert_eq!(m.nav(Nav::Back), Outcome::None);
+        assert_eq!(m.nav(Nav::Back), Outcome::Closed);
+        assert!(!m.is_open());
+    }
+
+    #[test]
+    fn draws_in_small_frames() {
+        let mut m = menu();
+        let mut f = Frame::new(176, 96);
+        m.draw(&mut f);
+        let mut f = Frame::new(384, 216);
+        m.draw(&mut f);
+    }
+}
