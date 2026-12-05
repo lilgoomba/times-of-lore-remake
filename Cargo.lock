@@ -221,11 +221,20 @@ dependencies = [
  "png",
  "sdl2",
  "tol-amiga",
+ "tol-nes-music",
+ "tol-rom",
 ]
 
 [[package]]
 name = "tol-amiga"
 version = "0.1.0-alpha.1"
+
+[[package]]
+name = "tol-nes-music"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "tol-rom",
+]
 
 [[package]]
 name = "tol-rom"

@@ -1,0 +1,11 @@
+[package]
+name = "tol-nes-music"
+description = "Plays the Times of Lore (NES) soundtrack from the player's own ROM: a small 6502 + 2A03 APU that runs the game's sound driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tol-rom = { path = "../tol-rom" }
