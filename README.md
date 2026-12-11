@@ -72,6 +72,11 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   accident, the Lyche's drain is halved. Details:
   [docs/items.md](docs/items.md), [docs/npcs.md](docs/npcs.md),
   [docs/dungeons.md](docs/dungeons.md).
+- **The story**, run by the game's own plot code from your `AM-GAME`:
+  the Prior's task, the Regent, the Black Asp's confession, the spy, the
+  prison, the Lyche, the Archmage and the Grey Abbot, through to the
+  Medallion and the Amiga ending pictures. Quest progress is saved. See
+  [docs/quests.md](docs/quests.md).
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
 - **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
   NES soundtrack (overworld and town music) by running the NES game's own

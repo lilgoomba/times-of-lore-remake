@@ -609,6 +609,9 @@ impl Game {
                     self.tick(crate::game::Input::default());
                 }
             }
+            // For screenshots of the victory pictures.
+            "ending" => self.start_ending(),
+            "next" if self.ending.is_some() => self.ending_next(),
             _ => eprintln!("tol: unknown --do command {a:?}"),
         }
     }

@@ -63,12 +63,18 @@ Each step is checked against the Amiga original running in an emulator.
   the drain near the Lyche and the Grey Abbot, the NES dungeon song
 - [x] **Remastered layer, part 2**: all 15 NES QoL items are in
   ([docs/nes-qol.md](docs/nes-qol.md#implementation-status))
+- [x] **Story and quests** ([docs/quests.md](docs/quests.md)): the
+  game's own plot routines run on a copy of its memory (68000
+  interpreter); talk actions, gifts, story items, doors, the hourly spy
+  check, hostile people and guards' capture; the quest state in saves
+  (older saves still load); the victory pictures; the main quest plays
+  start to finish
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
-- [ ] **1. Story and quests**: the plot actions in the conversations
-  (4, 5, 6, 9), quest flags, the story items' uses, the ending
+- [ ] **1. Story, details**: forget a keyword once its answer has run
+  (`$A784`); check every side quest against the emulator
 - [ ] **2. People**: the Amiga AI and day/night schedules (`$36A4`,
   `$1E56`), guards and crimes against placed people (`$427E`, `$53BA`),
   rumours at the inns, the temple skeletons' respawn (`$12EC`)

@@ -71,7 +71,7 @@ impl Game {
         f.fill_rect(0, 0, f.w, f.h, [0, 0, 0]);
         let Some(e) = self.ending else { return };
         let Some(p) = self.world.endings.get(e.picture) else {
-            let t = "Victory! The Medallion of Lore is yours.";
+            let t = "Victory! The Medallion is yours.";
             f.text(
                 f.w.saturating_sub(t.len() * 8) / 2,
                 f.h / 2,

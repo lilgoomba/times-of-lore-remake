@@ -585,17 +585,22 @@ impl Game {
     fn new(world: Overworld, args: &Args, settings: Settings) -> Game {
         let (x, y) = args.pos.unwrap_or(DEFAULT_START);
         let mut state = State::default();
-        let free = nearest_free(
-            x,
-            y,
-            256,
-            &WorldTerrain {
-                world: &world,
-                state: &mut state,
-                bodies: Vec::new(),
-                plot: None,
-            },
-        );
+        // Inside a building (`--inside`) the outdoor collision does not apply.
+        let free = if args.inside.is_some() {
+            None
+        } else {
+            nearest_free(
+                x,
+                y,
+                256,
+                &WorldTerrain {
+                    world: &world,
+                    state: &mut state,
+                    bodies: Vec::new(),
+                    plot: None,
+                },
+            )
+        };
         let (x, y) = free.unwrap_or((x, y));
         let settings_for_rules = settings.clone();
         let mut g = Game {
