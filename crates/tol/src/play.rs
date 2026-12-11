@@ -7,11 +7,12 @@
 use crate::game::{self, Facing, Player};
 use crate::items::{self, base_type, Effect, Flight, Taken, ThrowRules};
 use crate::menu::{Action, Item, Page, Pick, Say};
-use crate::npcs::{Deed, INNKEEPER};
+use crate::npcs::{Memory, People, INNKEEPER};
 use crate::world::{Frame, Inside};
 use crate::{combat, Game, WorldTerrain};
 use tol_amiga::maps::Attr;
 use tol_amiga::objects::AreaKind;
+use tol_amiga::story;
 
 /// Lodging and provisions cost (`$AC6A`, `$AC42`).
 pub const LODGING_GOLD: u16 = 10;
@@ -114,17 +115,45 @@ impl Game {
         (title.into(), v)
     }
 
+    /// The conversation state: the story memory, or the starting
+    /// records without it.
+    pub(crate) fn mem(&self) -> &dyn Memory {
+        match &self.plot {
+            Some(p) => p,
+            None => &self.talk_flags,
+        }
+    }
+
+    /// Runs `f` on the people and the conversation state.
+    pub(crate) fn converse<R>(&mut self, f: impl FnOnce(&mut People, &mut dyn Memory) -> R) -> R {
+        let Game {
+            people,
+            plot,
+            talk_flags,
+            ..
+        } = self;
+        match plot.as_mut() {
+            Some(p) => f(people, p),
+            None => f(people, talk_flags),
+        }
+    }
+
     /// The conversation menu for person `slot`.
     pub(crate) fn talk_items(&self, slot: usize) -> (String, Vec<Item>) {
         let say = |l: &str, s: Say| Item::new(l, Action::Say(slot, s));
-        let mut v = vec![say("Start chitchat", Say::Chitchat)];
-        if self.people.question(slot).is_some() {
+        let mem = self.mem();
+        let mut v = Vec::new();
+        // Only people with something more to say offer chitchat.
+        if self.people.greeting_due(mem, slot) || self.people.has_chitchat(mem, slot) {
+            v.push(say("Start chitchat", Say::Chitchat));
+        }
+        if self.people.question(mem, slot).is_some() {
             v.push(say("Ask question", Say::Question));
         }
-        if !self.people.topics(slot).is_empty() {
+        if !self.people.topics(mem, slot).is_empty() {
             v.push(say("Ask about...", Say::Topics));
         }
-        if let Some(o) = self.people.offer(slot) {
+        if let Some(o) = self.people.offer(mem, slot) {
             v.push(say(&format!("Buy {}", o.label), Say::Buy).value(format!("{} gold", o.price)));
         }
         if self.is_innkeeper(slot) {
@@ -142,7 +171,7 @@ impl Game {
     pub(crate) fn topic_items(&self, slot: usize) -> (String, Vec<Item>) {
         let mut v: Vec<Item> = self
             .people
-            .topics(slot)
+            .topics(self.mem(), slot)
             .into_iter()
             .enumerate()
             .map(|(i, k)| Item::new(k, Action::Say(slot, Say::Ask(i))))
@@ -278,15 +307,25 @@ impl Game {
             Taken::TooMuch => self.state.say("You have too much already!"),
             Taken::Gold(g) => self.state.say(format!("You find {g} gold coins.")),
             Taken::Food => self.state.say("You add the food to your rations."),
-            Taken::Item(_) => self.state.say(format!("You pick up the {name}.")),
+            Taken::Item(t) => {
+                self.state.say(format!("You pick up the {name}."));
+                if [story::CONFESSION, story::TABLET, story::MEDALLION].contains(&t) {
+                    self.plot_take(t);
+                }
+            }
         }
     }
 
     fn give(&mut self, item: usize, to: usize) {
-        let name = self.item_name(self.items.slots[item].ty);
+        let ty = base_type(self.items.slots[item].ty);
+        let name = self.item_name(ty);
         let who = self.people.name(to);
         self.items.give(item, to);
-        self.state.say(format!("You give the {name} to the {who}."));
+        // The gifts the story waits for run the game's own handler
+        // (`$A088`), which says what happens.
+        if !self.plot_gift(ty, to) {
+            self.state.say(format!("You give the {name} to the {who}."));
+        }
     }
 
     fn use_slot(&mut self, slot: usize) {
@@ -313,6 +352,11 @@ impl Game {
                 let ctx = self.combat_ctx(false);
                 let ev = self.combat.kill_all(ctx);
                 self.combat_events(ev);
+                // People fighting you in view fall too.
+                let foes = self.foes_in_view();
+                for s in foes {
+                    self.plot_kill(s);
+                }
                 self.state
                     .say(format!("You read the {name}. Your foes are struck down!"));
             }
@@ -330,6 +374,7 @@ impl Game {
             Effect::BootsOn => self
                 .state
                 .say("You put on the boots. You feel light on your feet."),
+            Effect::Banish(_) if self.plot_use(base_type(self.items.slots[slot].ty)) => {}
             Effect::Banish(target) => {
                 let (b, f) = self.view_key();
                 let hit = self.people.list.iter().position(|p| {
@@ -367,6 +412,7 @@ impl Game {
                 world: &self.world,
                 state: &mut self.state.clone(),
                 bodies: Vec::new(),
+                plot: None,
             };
             if !Player::fits(tx + dx, ty + dy, &t) {
                 break;
@@ -386,14 +432,26 @@ impl Game {
     /// (`$1B54`).
     fn start_talk(&mut self, slot: usize) {
         let who = self.people.name(slot);
-        if let Some((text, deed)) = self.people.greet(slot) {
+        if self.plot.as_ref().is_some_and(|p| p.fighting(slot)) {
+            self.state.say(format!("The {who} has no words for you."));
+            return;
+        }
+        let due = self.people.greeting_due(self.mem(), slot);
+        if let Some((text, act)) = due
+            .then(|| self.converse(|p, m| p.greet(m, slot)))
+            .flatten()
+        {
             self.speak(&who, &text);
-            self.deed(deed);
             self.open_menu(Page::Talk(slot));
-        } else if let Some(q) = self.people.question(slot) {
+            self.do_action(act);
+        } else if let Some(q) = self.people.question(self.mem(), slot) {
             self.speak(&who, &q);
             self.open_menu(Page::Talk(slot));
             self.open_menu(Page::Reply(slot));
+        } else if let Some((text, act)) = self.converse(|p, m| p.greet(m, slot)) {
+            self.speak(&who, &text);
+            self.open_menu(Page::Talk(slot));
+            self.do_action(act);
         } else {
             self.speak(&who, "...");
             self.open_menu(Page::Talk(slot));
@@ -404,13 +462,13 @@ impl Game {
         let who = self.people.name(slot);
         match s {
             Say::Chitchat => {
-                if let Some((t, d)) = self.people.greet(slot) {
+                if let Some((t, a)) = self.converse(|p, m| p.greet(m, slot)) {
                     self.speak(&who, &t);
-                    self.deed(d);
+                    self.do_action(a);
                 }
             }
             Say::Question => {
-                if let Some(q) = self.people.question(slot) {
+                if let Some(q) = self.people.question(self.mem(), slot) {
                     self.speak(&who, &q);
                     self.open_menu(Page::Reply(slot));
                     return;
@@ -421,22 +479,25 @@ impl Game {
                 return;
             }
             Say::Ask(i) => {
-                let k = self.people.topics(slot).get(i).cloned();
-                if let Some((t, d)) = k.and_then(|k| self.people.ask(slot, &k)) {
+                let k = self.people.topics(self.mem(), slot).get(i).cloned();
+                if let Some((t, a)) = k.and_then(|k| self.converse(|p, m| p.ask(m, slot, &k))) {
                     self.speak(&who, &t);
-                    self.deed(d);
+                    self.menu.close();
+                    self.do_action(a);
+                } else {
+                    self.menu.close();
                 }
-                self.menu.close();
             }
             Say::Yes | Say::No => {
-                if let Some((t, d)) = self.people.answer(slot, s == Say::Yes) {
-                    self.speak(&who, &t);
-                    self.deed(d);
-                }
+                let yes = s == Say::Yes;
                 self.menu.close();
+                if let Some((t, a)) = self.converse(|p, m| p.answer(m, slot, yes)) {
+                    self.speak(&who, &t);
+                    self.do_action(a);
+                }
             }
             Say::Buy => {
-                if let Some(o) = self.people.offer(slot) {
+                if let Some(o) = self.people.offer(self.mem(), slot) {
                     if self.items.gold < o.price {
                         self.speak(&who, &o.text);
                         self.state.say(format!("You need {} gold coins.", o.price));
@@ -468,21 +529,27 @@ impl Game {
                 }
             }
         }
-        self.refresh_menu();
+        if self.ending.is_none() {
+            self.refresh_menu();
+        }
     }
 
-    fn deed(&mut self, d: Deed) {
-        match d {
-            Deed::GiveItem(ty) => {
-                if self.items.receive(ty) {
-                    let n = self.item_name(ty);
-                    self.state.say(format!("You receive the {n}."));
-                }
-            }
-            Deed::Quest => {
-                self.people.flags.insert("quest".into());
-            }
-            Deed::Unlock | Deed::None | Deed::Plot(_) => {}
+    /// A conversation action (`$AFC8`): the game's own code runs it.
+    /// Without the story memory, only the item gifts are done.
+    fn do_action(&mut self, a: Option<u16>) {
+        let Some(n) = a else { return };
+        if self.plot.is_some() {
+            self.plot_action(n);
+            return;
+        }
+        let ty = match n {
+            2 => story::CONFESSION,
+            7 => items::WHITE_KEY,
+            _ => return,
+        };
+        if self.items.receive(ty) {
+            let n = self.item_name(ty);
+            self.state.say(format!("You receive the {n}."));
         }
     }
 
@@ -674,10 +741,18 @@ impl Game {
                 .position(|p| p.here(b, f) && (x - p.x - 1).abs() <= 1 && (y - p.y - 1).abs() <= 1)
         });
         if let Some(i) = target {
-            let who = self.people.name(self.people.list[i].slot);
-            if self.settings.protect_townspeople {
+            let slot = self.people.list[i].slot;
+            let who = self.people.name(slot);
+            let fighting = self.plot.as_ref().is_some_and(|p| p.fighting(slot));
+            if self.settings.protect_townspeople && !fighting {
                 self.state
                     .say(format!("You hold back from striking the {who}."));
+            } else if self.plot_hit(slot) {
+                if self.people.list[i].gone {
+                    self.state.say(format!("You strike down the {who}!"));
+                } else if self.state.message.is_none() {
+                    self.state.say(format!("You strike the {who}."));
+                }
             } else {
                 self.people.list[i].gone = true;
                 self.state.say(format!("You strike down the {who}!"));
@@ -761,20 +836,36 @@ impl Game {
         }
     }
 
-    /// The dialogue box: the last line said, wrapped.
+    /// The dialogue box: the last line said, wrapped; a long speech is
+    /// shown a page at a time while it stays up.
     pub(crate) fn draw_dialogue(&self, f: &mut Frame) {
-        let Some((t, _)) = &self.state.dialogue else {
+        let Some((t, left)) = &self.state.dialogue else {
             return;
         };
         let cols = (f.w.saturating_sub(12) / 8).max(10);
         let lines = wrap(t, cols);
-        let h = lines.len() * 9 + 6;
-        let y0 = f.h.saturating_sub(h + 14);
+        let room = (f.h.saturating_sub(70) / 9).max(3);
+        let pages = lines.len().div_ceil(room).max(1);
+        let total = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
+        let done = total.saturating_sub(*left) as usize;
+        let page = (done * pages / total.max(1) as usize).min(pages - 1);
+        let shown = &lines[page * room..((page + 1) * room).min(lines.len())];
+        let h = shown.len() * 9 + 6;
+        let y0 = f.h.saturating_sub(h + 24);
         f.fill_rect(2, y0, f.w - 4, h, [20, 16, 40]);
         f.fill_rect(2, y0, f.w - 4, 1, [200, 180, 120]);
         f.fill_rect(2, y0 + h - 1, f.w - 4, 1, [200, 180, 120]);
-        for (k, l) in lines.iter().enumerate() {
+        for (k, l) in shown.iter().enumerate() {
             f.text(6, y0 + 3 + k * 9, l, [240, 230, 200]);
+        }
+        if pages > 1 {
+            let m = format!("{}/{}", page + 1, pages);
+            f.text(
+                f.w.saturating_sub(m.len() * 8 + 6),
+                y0 + h - 9,
+                &m,
+                [200, 180, 120],
+            );
         }
     }
 }

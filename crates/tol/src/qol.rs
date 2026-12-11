@@ -91,6 +91,10 @@ impl Game {
     }
 
     pub(crate) fn open_menu(&mut self, page: Page) {
+        if self.ending.is_some() && matches!(page, Page::Pause | Page::Command) {
+            self.ending_next();
+            return;
+        }
         let (title, items) = self.page_items(page);
         self.menu.push(page, title, items);
     }
@@ -375,7 +379,12 @@ impl Game {
                 .map(|p| p.slot)
                 .collect(),
             keywords: self.people.keywords.clone(),
-            flags: self.people.flags.iter().cloned().collect(),
+            flags: Vec::new(),
+            story: self
+                .plot
+                .as_ref()
+                .map(|p| p.save_text())
+                .unwrap_or_default(),
         }
     }
 
@@ -411,7 +420,7 @@ impl Game {
             } else {
                 crate::combat::MAX_HEALTH
             });
-        self.combat.score = g.score.min(9999);
+        self.combat.score = g.score.min(999_999);
         self.combat.clear_field();
         // Items and people; older saves have none: the starting state.
         self.reset_objects();
@@ -442,12 +451,13 @@ impl Game {
             p.gone = g.gone.contains(&p.slot);
         }
         self.people.keywords = g.keywords.clone();
-        self.people.flags = g.flags.iter().cloned().collect();
+        self.restore_plot(g);
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
         self.state.dialogue = None;
     }
 
-    fn write_slot(&self, slot: Slot) -> Result<(), String> {
+    fn write_slot(&mut self, slot: Slot) -> Result<(), String> {
+        self.plot_sync_in();
         let dir = self.saves.as_ref().ok_or("no folder for saved games")?;
         dir.write(slot, &self.snapshot())
     }
@@ -516,6 +526,7 @@ impl Game {
                 world: &self.world,
                 state: &mut outdoors,
                 bodies: Vec::new(),
+                plot: None,
             },
         );
         match dest {

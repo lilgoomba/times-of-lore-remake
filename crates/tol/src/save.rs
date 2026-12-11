@@ -79,9 +79,14 @@ pub struct SaveGame {
     pub gone: Vec<usize>,
     /// Conversation keywords the player knows.
     pub keywords: Vec<String>,
-    /// Conversation state: slots that have greeted, offers unlocked,
-    /// quest flags (`name` or `name:slot`).
+    /// Conversation state of saves from before the story memory: slots
+    /// that have greeted, offers unlocked, quest flags (`name` or
+    /// `name:slot`). Read for old saves, no longer written.
     pub flags: Vec<String>,
+    /// The story memory: bytes of the game's memory and of the map data
+    /// that differ from a new game (`offset:hex` runs). Empty in older
+    /// saves.
+    pub story: (String, String),
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -119,7 +124,13 @@ impl SaveGame {
             v.iter().map(|k| k.replace([';', '\n'], " ")).collect()
         };
         s += &format!("keywords = {}\n", clean(&self.keywords).join(";"));
-        s += &format!("flags = {}\n", clean(&self.flags).join(";"));
+        if !self.flags.is_empty() {
+            s += &format!("flags = {}\n", clean(&self.flags).join(";"));
+        }
+        if !self.story.0.is_empty() || !self.story.1.is_empty() {
+            s += &format!("story = {}\n", self.story.0);
+            s += &format!("story_map = {}\n", self.story.1);
+        }
         s
     }
 
@@ -155,7 +166,9 @@ impl SaveGame {
                 "play_ticks" => g.play_ticks = num(k, v)?.max(0) as u64,
                 "place" => g.place = v.to_string(),
                 "health" => g.health = num(k, v)?.clamp(0, 99) as i32,
-                "score" => g.score = num(k, v)?.clamp(0, 9999) as u32,
+                "score" => g.score = num(k, v)?.clamp(0, 999_999) as u32,
+                "story" => g.story.0 = v.to_string(),
+                "story_map" => g.story.1 = v.to_string(),
                 "items" => {
                     g.items = v
                         .split(';')
@@ -280,6 +293,7 @@ mod tests {
             gone: vec![52],
             keywords: vec!["Topic A".into(), "Topic B".into()],
             flags: vec!["greeted:6".into()],
+            story: ("3a:0102,1f0:ff".into(), "23ec4:17".into()),
         }
     }
 

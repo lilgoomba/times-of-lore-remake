@@ -172,6 +172,7 @@ impl Cpu {
             }
             if entering && hooks.native(self, bus, self.pc) {
                 self.pc = self.pop32(bus);
+                entering = false;
                 continue;
             }
             let pc = self.pc;

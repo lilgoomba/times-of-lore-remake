@@ -122,6 +122,7 @@ pub mod adf {
     pub const SCORE: u32 = 0x1123A;
     pub const GOLD: u32 = 0x11240;
     pub const FOOD: u32 = 0x11242;
+    /// The game hour (byte, 0-15).
     pub const HOUR: u32 = 0x11244;
     pub const HEALTH: u32 = 0x12498;
     /// The Black Asp's confession has been taken.
@@ -160,6 +161,12 @@ pub struct Story {
     pub uses: Vec<(u8, u32)>,
     /// Take handlers of the Tablet and the Medallion (`$A462`).
     pub takes: Vec<(u8, u32)>,
+    /// The story part of taking an item (`$A448`..`$A472`, type in d4):
+    /// the Confession, the Tablet and the Medallion.
+    pub take: (u32, u32),
+    /// Striking a person (`$427E`, slot in d0): hit points, death, and
+    /// the crime that turns people hostile.
+    pub hit: u32,
     /// Leaving a building (`$7AAC`).
     pub exit: u32,
     /// Touching a door inside a building (`$76E4`) and the general door
@@ -192,6 +199,9 @@ pub struct Story {
     pub run: Vec<u32>,
     /// `$4360`: kill person d0.
     pub kill: u32,
+    /// The hourly spy check (`$2770`): after the Confession, from hour
+    /// 11 the spy answers "Spying" with action 9 and carries the Note.
+    pub night: u32,
 }
 
 impl Story {
@@ -242,6 +252,13 @@ impl Story {
             let at = find(code, &format!("0c 44 00 {ty:02x} 67 00"), "take handler")?;
             takes.push((ty, branch_w(code, at + 4).ok_or("AM-GAME truncated")?));
         }
+        let take = find(code, &format!("0c 44 00 {CONFESSION:02x} 66"), "take story")?;
+        let take_end = take + find(&code[take..], "0c 44 00 17", "take story end")?;
+        let hit = find(
+            code,
+            "41 f9 ?? ?? ?? ?? 4a 30 00 00 67 f2 48 78 00 13",
+            "strike person",
+        )? as u32;
         let m = find(
             code,
             "4a 79 ?? ?? ?? ?? 66 2c 4a 79 ?? ?? ?? ?? 66 04",
@@ -328,13 +345,20 @@ impl Story {
             "49 f9 ?? ?? ?? ?? 4b f9 ?? ?? ?? ?? 0c 34 00 01 00 00 67",
             "hostile",
         )?;
+        let night = r(
+            "48 e7 f8 c0 30 3c ?? ?? 72 7f 74 ff 76 ff 08 39 00 04",
+            "spy schedule",
+        )?;
         Ok(Story {
+            night,
             block: block.0,
             block_end: block.1,
             action,
             gifts,
             uses,
             takes,
+            take: (take as u32, take_end as u32),
+            hit,
             exit,
             door: door as u32,
             door_general: door_general as u32,
@@ -467,7 +491,7 @@ struct Host<'a> {
 impl Host<'_> {
     fn text(&self, bus: &mut dyn Bus, a: u32) -> String {
         let mut v = Vec::new();
-        for i in 0..400 {
+        for i in 0..2000 {
             let b = bus.read8(a.wrapping_add(i));
             if b == 0 {
                 break;
@@ -645,6 +669,28 @@ impl Machine {
         self.run(s, [0; 8], &[e])
     }
 
+    /// The story side of taking item type `ty`.
+    pub fn run_take(&mut self, ty: u8) -> Outcome {
+        let mut d = [0; 8];
+        d[4] = ty as u32;
+        let (s, e) = self.story.take;
+        self.run(s, d, &[e])
+    }
+
+    /// The player strikes person `slot`.
+    pub fn run_hit(&mut self, slot: usize) -> Outcome {
+        let mut d = [0; 8];
+        d[0] = slot as u32;
+        self.run(self.story.hit, d, &[])
+    }
+
+    /// Person `slot` dies (drops what they carried).
+    pub fn run_kill(&mut self, slot: usize) -> Outcome {
+        let mut d = [0; 8];
+        d[0] = slot as u32;
+        self.run(self.story.kill, d, &[])
+    }
+
     /// Conversation action `n` (`$AFC8`).
     pub fn run_action(&mut self, n: u16) -> Outcome {
         let mut d = [0; 8];
@@ -698,6 +744,8 @@ mod tests {
             gifts: vec![],
             uses: vec![],
             takes: vec![],
+            take: (0, 0),
+            hit: 0,
             exit: 0,
             door: 0,
             door_general: 0,
@@ -712,6 +760,7 @@ mod tests {
             natives: vec![(0x100, Native::Print)],
             run: vec![],
             kill: 0,
+            night: 0,
         };
         assert_eq!(s.var(adf::QUEST), 0x11216 + 0x9E);
         assert_eq!(s.native(0x100), Some(Native::Print));

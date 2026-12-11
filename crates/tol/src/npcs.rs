@@ -47,39 +47,68 @@ impl Person {
 pub struct People {
     pub list: Vec<Person>,
     pub names: Vec<String>,
-    pub talk: Vec<Option<Talk>>,
     pub kind_cells: Vec<[u16; 4]>,
     /// Keywords the player has learned (`$12842`).
     pub keywords: Vec<String>,
-    /// Quest and conversation flags (see `SaveGame::flags`).
-    pub flags: BTreeSet<String>,
 }
 
-/// What a line of conversation does besides being said
-/// (`$AFC8`, the action codes).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Deed {
-    None,
-    /// Action 0: the king's quest is accepted (`$11216`).
-    Quest,
-    /// Action 2: the player receives this item (the Confession).
-    GiveItem(u8),
-    /// Action 8: the person now sells something.
-    Unlock,
-    /// A plot action not built yet (4, 5, 6, 9).
-    Plot(u16),
+/// Where the conversation state lives: the story memory in play
+/// ([`crate::story::Plot`]: records the scripts re-point, the greeted
+/// and asked flags), or [`Flags`] without it.
+pub trait Memory {
+    fn talk(&self, slot: usize) -> Option<Talk>;
+    fn greeted(&self, slot: usize) -> bool;
+    fn set_greeted(&mut self, slot: usize);
+    fn asked(&self, slot: usize) -> bool;
+    fn set_asked(&mut self, slot: usize);
 }
 
-pub fn deed(action: Option<u16>) -> Deed {
-    match action {
-        None => Deed::None,
-        Some(0) => Deed::Quest,
-        Some(2) => Deed::GiveItem(32),
-        Some(7) => Deed::GiveItem(26),
-        Some(8) => Deed::Unlock,
-        Some(a) => Deed::Plot(a),
+/// Conversation state without the story memory: the starting records.
+#[derive(Debug, Clone, Default)]
+pub struct Flags {
+    pub talk: Vec<Option<Talk>>,
+    pub greeted: BTreeSet<usize>,
+    pub asked: BTreeSet<usize>,
+}
+
+impl Memory for Flags {
+    fn talk(&self, slot: usize) -> Option<Talk> {
+        self.talk.get(slot).cloned().flatten()
+    }
+    fn greeted(&self, slot: usize) -> bool {
+        self.greeted.contains(&slot)
+    }
+    fn set_greeted(&mut self, slot: usize) {
+        self.greeted.insert(slot);
+    }
+    fn asked(&self, slot: usize) -> bool {
+        self.asked.contains(&slot)
+    }
+    fn set_asked(&mut self, slot: usize) {
+        self.asked.insert(slot);
     }
 }
+
+impl Memory for crate::story::Plot {
+    fn talk(&self, slot: usize) -> Option<Talk> {
+        crate::story::Plot::talk(self, slot)
+    }
+    fn greeted(&self, slot: usize) -> bool {
+        crate::story::Plot::greeted(self, slot)
+    }
+    fn set_greeted(&mut self, slot: usize) {
+        crate::story::Plot::set_greeted(self, slot)
+    }
+    fn asked(&self, slot: usize) -> bool {
+        crate::story::Plot::asked(self, slot)
+    }
+    fn set_asked(&mut self, slot: usize) {
+        crate::story::Plot::set_asked(self, slot)
+    }
+}
+
+/// A line said, and the action code it runs (`$AFC8`).
+pub type Said = (String, Option<u16>);
 
 impl People {
     pub fn new(o: &Objects) -> People {
@@ -101,10 +130,8 @@ impl People {
                 })
                 .collect(),
             names: o.names.clone(),
-            talk: o.talk.clone(),
             kind_cells: o.kind_cells.clone(),
             keywords: Vec::new(),
-            flags: BTreeSet::new(),
         }
     }
 
@@ -195,65 +222,65 @@ impl People {
         }
     }
 
-    fn learn(&mut self, line: &Line) {
-        if let Some(k) = &line.learn {
+    fn learn(&mut self, k: &Option<String>) {
+        if let Some(k) = k {
             if !self.keywords.contains(k) {
                 self.keywords.push(k.clone());
             }
         }
+    }
+
+    fn say(&mut self, line: &Line) -> Said {
+        self.learn(&line.learn);
+        (line.text.clone(), line.action)
     }
 
     /// Start talking (`$1B54`): the greeting the first time, then the
     /// chitchat line. Returns the line said.
-    pub fn greet(&mut self, slot: usize) -> Option<(String, Deed)> {
-        let t = self.talk.get(slot)?.as_ref()?;
-        let first = !self.flags.contains(&format!("greeted:{slot}"));
-        let line = if first {
-            t.greeting.clone().or_else(|| t.chitchat.clone())
+    pub fn greet(&mut self, mem: &mut dyn Memory, slot: usize) -> Option<Said> {
+        let t = mem.talk(slot)?;
+        let line = if !mem.greeted(slot) {
+            t.greeting.or(t.chitchat)
         } else {
-            t.chitchat.clone().or_else(|| t.greeting.clone())
+            t.chitchat.or(t.greeting)
         }?;
-        self.flags.insert(format!("greeted:{slot}"));
-        self.learn(&line);
-        Some((line.text.clone(), deed(line.action)))
+        mem.set_greeted(slot);
+        Some(self.say(&line))
     }
 
-    /// The person's yes/no question, unless an action replaced it.
-    pub fn question(&self, slot: usize) -> Option<String> {
-        if self.flags.contains(&format!("unlocked:{slot}")) {
+    /// Whether the person has a chitchat line (else only the greeting).
+    pub fn has_chitchat(&self, mem: &dyn Memory, slot: usize) -> bool {
+        mem.talk(slot).is_some_and(|t| t.chitchat.is_some())
+    }
+
+    /// Whether the greeting has not been said yet.
+    pub fn greeting_due(&self, mem: &dyn Memory, slot: usize) -> bool {
+        !mem.greeted(slot) && mem.talk(slot).is_some_and(|t| t.greeting.is_some())
+    }
+
+    /// The person's yes/no question, until it has been answered yes.
+    pub fn question(&self, mem: &dyn Memory, slot: usize) -> Option<String> {
+        if mem.asked(slot) {
             return None;
         }
-        Some(
-            self.talk
-                .get(slot)?
-                .as_ref()?
-                .question
-                .as_ref()?
-                .text
-                .clone(),
-        )
+        Some(mem.talk(slot)?.question?.text)
     }
 
-    /// The reply to yes or no.
-    pub fn answer(&mut self, slot: usize, yes: bool) -> Option<(String, Deed)> {
-        let q = self.talk.get(slot)?.as_ref()?.question.clone()?;
-        if let Some(k) = &q.learn {
-            if !self.keywords.contains(k) {
-                self.keywords.push(k.clone());
-            }
+    /// The reply to yes or no. A yes settles the question; after a no
+    /// it can be asked again.
+    pub fn answer(&mut self, mem: &mut dyn Memory, slot: usize, yes: bool) -> Option<Said> {
+        let q = mem.talk(slot)?.question?;
+        self.learn(&q.learn);
+        if yes {
+            mem.set_asked(slot);
         }
         let line = if yes { q.yes } else { q.no };
-        self.learn(&line);
-        let d = deed(line.action);
-        if d == Deed::Unlock {
-            self.flags.insert(format!("unlocked:{slot}"));
-        }
-        Some((line.text, d))
+        Some(self.say(&line))
     }
 
     /// Keywords this person can answer that the player knows.
-    pub fn topics(&self, slot: usize) -> Vec<String> {
-        let Some(Some(t)) = self.talk.get(slot) else {
+    pub fn topics(&self, mem: &dyn Memory, slot: usize) -> Vec<String> {
+        let Some(t) = mem.talk(slot) else {
             return Vec::new();
         };
         t.topics
@@ -264,22 +291,20 @@ impl People {
     }
 
     /// "Ask about <keyword>" (`$A784`).
-    pub fn ask(&mut self, slot: usize, keyword: &str) -> Option<(String, Deed)> {
-        let t = self.talk.get(slot)?.as_ref()?;
+    pub fn ask(&mut self, mem: &dyn Memory, slot: usize, keyword: &str) -> Option<Said> {
+        let t = mem.talk(slot)?;
         let line = t
             .topics
             .iter()
             .find(|tp| tp.keyword == keyword)?
             .answer
             .clone();
-        self.learn(&line);
-        Some((line.text.clone(), deed(line.action)))
+        Some(self.say(&line))
     }
 
     /// What the person sells now.
-    pub fn offer(&self, slot: usize) -> Option<Offer> {
-        let t = self.talk.get(slot)?.as_ref()?;
-        t.offer.clone()
+    pub fn offer(&self, mem: &dyn Memory, slot: usize) -> Option<Offer> {
+        mem.talk(slot)?.offer
     }
 }
 
@@ -343,21 +368,30 @@ mod tests {
 
     #[test]
     fn conversation_flow() {
-        let mut p = People::new(&objects());
-        assert_eq!(p.topics(6), Vec::<String>::new());
-        assert_eq!(p.greet(6).unwrap().0, "hello");
+        let o = objects();
+        let mut p = People::new(&o);
+        let mut m = Flags {
+            talk: o.talk.clone(),
+            ..Flags::default()
+        };
+        assert_eq!(p.topics(&m, 6), Vec::<String>::new());
+        assert!(p.has_chitchat(&m, 6) && p.greeting_due(&m, 6));
+        assert_eq!(p.greet(&mut m, 6).unwrap().0, "hello");
         assert_eq!(
-            p.greet(6).unwrap().0,
+            p.greet(&mut m, 6).unwrap().0,
             "busy",
             "greeting once, then chitchat"
         );
-        assert_eq!(p.topics(6), vec!["Topic A".to_string()]);
-        assert_eq!(p.ask(6, "Topic A").unwrap().0, "north");
+        assert_eq!(p.topics(&m, 6), vec!["Topic A".to_string()]);
+        assert_eq!(p.ask(&m, 6, "Topic A").unwrap().0, "north");
         assert!(p.keywords.contains(&"Topic B".to_string()));
-        assert_eq!(p.question(6).as_deref(), Some("boots?"));
-        assert_eq!(p.answer(6, true).unwrap(), ("good".into(), Deed::Unlock));
-        assert_eq!(p.offer(6).unwrap().price, 77);
-        assert!(p.question(6).is_none());
+        assert_eq!(p.question(&m, 6).as_deref(), Some("boots?"));
+        assert_eq!(p.answer(&mut m, 6, false).unwrap(), ("ok".into(), None));
+        assert!(p.question(&m, 6).is_some(), "asked again after a no");
+        assert_eq!(p.answer(&mut m, 6, true).unwrap(), ("good".into(), Some(8)));
+        assert_eq!(p.offer(&m, 6).unwrap().price, 77);
+        assert!(p.question(&m, 6).is_none());
+        assert!(!p.has_chitchat(&m, 7), "no record, no chitchat");
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub enum Place {
     Town,
     /// The dungeons and the tower top.
     Dungeon,
+    /// The victory pictures.
+    Ending,
 }
 
 impl Place {
@@ -38,6 +40,7 @@ impl Place {
             Place::Overworld => songs::OVERWORLD,
             Place::Town => songs::TOWN,
             Place::Dungeon => songs::DUNGEON,
+            Place::Ending => songs::ENDING,
         }
     }
 }

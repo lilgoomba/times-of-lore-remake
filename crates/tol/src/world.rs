@@ -124,6 +124,8 @@ pub struct Overworld {
     attr_out: [u8; 256],
     attr_in: [u8; 256],
     alldata: Vec<u8>,
+    /// The decompressed `AM-GAME` (the story code runs on a copy).
+    pub prog: Vec<u8>,
     pieces: Vec<MapPiece>,
     /// Block table: 16 tile indices per 4x4-tile block.
     blocks: Vec<[u8; 16]>,
@@ -136,6 +138,8 @@ pub struct Overworld {
     pub cells: Vec<Sprite>,
     /// Items, people, conversations and areas from `AM-GAME`.
     pub objects: tol_amiga::objects::Objects,
+    /// The ending pictures (`AMER_END.DAT`), as RGB.
+    pub endings: Vec<Frame>,
     /// The 8x8 item icons (`None` = transparent).
     pub icons: Vec<[Option<[u8; 3]>; 64]>,
 }
@@ -148,15 +152,23 @@ impl Overworld {
         let prog = decompress(amiga.read("AM-GAME")?).map_err(|e| format!("AM-GAME: {e}"))?;
         let placements = Placements::from_program(&prog)?;
         let pieces = map_pieces(&alldata)?;
+        // Every block a piece uses, and the rest of the table too: the
+        // story's map edits switch pieces to other blocks.
         let nblocks = pieces
             .iter()
             .flat_map(|p| p.layers.iter().flatten())
             .map(|&b| b as usize + 1)
             .max()
             .unwrap_or(0);
-        let blocks = (0..nblocks)
+        let mut blocks = (0..nblocks)
             .map(|b| block_tiles(&alldata, b))
             .collect::<Result<Vec<_>, _>>()?;
+        while blocks.len() < 256 {
+            match block_tiles(&alldata, blocks.len()) {
+                Ok(b) => blocks.push(b),
+                Err(_) => break,
+            }
+        }
         let pal = game_palette();
         let mut players = Vec::new();
         for n in 0..3 {
@@ -203,7 +215,9 @@ impl Overworld {
                 o
             })
             .collect();
+        let endings = crate::ending::load_pictures(amiga);
         Ok(Overworld {
+            endings,
             objects,
             icons,
             tiles_a: rgb_tiles(&tiles.a),
@@ -211,12 +225,45 @@ impl Overworld {
             attr_out: tile_attributes(&alldata)?,
             attr_in: interior_tile_attributes(&alldata)?,
             alldata,
+            prog,
             pieces,
             blocks,
             placements,
             players,
             cells,
         })
+    }
+
+    /// The decompressed `ALLDATA.CRN`.
+    pub fn alldata(&self) -> &[u8] {
+        &self.alldata
+    }
+
+    /// A story map edit: byte `off` of `ALLDATA.CRN` (inside a map
+    /// piece's block layers) becomes `v`.
+    pub fn edit_map(&mut self, off: usize, v: u8) {
+        if let Some(b) = self.alldata.get_mut(off) {
+            *b = v;
+        }
+        for pc in &mut self.pieces {
+            let n = pc.width * pc.height;
+            let start = pc.offset + 3;
+            if off >= start && off < start + n * pc.layers.len() {
+                let (l, i) = ((off - start) / n, (off - start) % n);
+                pc.layers[l][i] = v;
+            }
+        }
+    }
+
+    /// Whether tile (tx, ty) lies in the last block row of its placement
+    /// (where the entrance doors are).
+    pub fn in_entrance_row(&self, tx: i64, ty: i64) -> bool {
+        let Some(i) = self.placement_at(tx, ty) else {
+            return true;
+        };
+        let p = &self.placements.list[i];
+        let (_, h) = self.placement_size(i);
+        ty as usize >= p.y + h.saturating_sub(4)
     }
 
     /// World size in pixels (the playable part).

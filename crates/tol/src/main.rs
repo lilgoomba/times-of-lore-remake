@@ -6,6 +6,7 @@
 
 mod audio;
 mod combat;
+mod ending;
 mod game;
 mod items;
 mod menu;
@@ -15,6 +16,7 @@ mod qol;
 mod romfont;
 mod save;
 mod settings;
+mod story;
 mod travel;
 mod world;
 
@@ -334,6 +336,8 @@ pub(crate) struct State {
     pub(crate) chime: bool,
     /// The dialogue box: text and ticks left.
     pub(crate) dialogue: Option<(String, u32)>,
+    /// Story code run during movement (doors), to be carried out.
+    pub(crate) story: Vec<tol_amiga::story::Outcome>,
 }
 
 impl State {
@@ -350,6 +354,8 @@ pub(crate) struct WorldTerrain<'a> {
     /// Centre tiles of monster bodies (3x3), which block the player as
     /// occupants do in the game's grid (`$44D8`).
     bodies: Vec<(i64, i64)>,
+    /// The story memory, for the door code and the locks.
+    plot: Option<&'a mut story::Plot>,
 }
 
 impl Terrain for WorldTerrain<'_> {
@@ -391,8 +397,35 @@ impl Terrain for WorldTerrain<'_> {
                     }
                     return false;
                 };
+                // Inner doors of the story buildings run the game's door
+                // code (`$76E4`): levers, the prison and monastery doors.
+                if let (Some(ins), Some(plot)) = (self.state.inside, self.plot.as_deref_mut()) {
+                    if ins.placement == i && !w.in_entrance_row(tx, ty) {
+                        use tol_amiga::story::adf;
+                        let slot = w.placements.list[i].slot;
+                        plot.m.set_var16(adf::PLAYER_BUILDING, slot as u16);
+                        plot.m.set_var16(adf::PLAYER_FLOOR, (ins.layer ^ 3) as u16);
+                        for k in 0..items::PACK_SIZE {
+                            let t = self.state.held.get(k).map_or(0, |&t| t as u16);
+                            plot.m.set_slot16(adf::PACK, k, t);
+                        }
+                        plot.m
+                            .set_var16(adf::PACK_COUNT, self.state.held.len() as u16);
+                        let st = plot.m.story.clone();
+                        let out = plot.m.run(st.door, [0; 8], &[st.door_general]);
+                        let handled = !out.stopped;
+                        self.state.story.push(out);
+                        if handled {
+                            return false;
+                        }
+                    }
+                }
                 let piece = w.placements.list[i].piece;
-                if let Some(item) = w.placements.lock_item[piece] {
+                let lock = match self.plot.as_deref() {
+                    Some(p) => p.lock(piece),
+                    None => w.placements.lock_item[piece],
+                };
+                if let Some(item) = lock {
                     let open = if item == items::CHIME_LOCK {
                         self.state.chime
                     } else {
@@ -439,6 +472,12 @@ impl Terrain for WorldTerrain<'_> {
                 let slot = w.placements.list[ins.placement].slot;
                 let floor_now = ins.layer ^ 3;
                 if up && slot == 6 {
+                    // `$796C`: the Archmage greets again and forgives.
+                    if let Some(p) = self.plot.as_deref_mut() {
+                        use tol_amiga::story::adf;
+                        p.m.set_slot8(adf::GREETED, 16, 0);
+                        p.m.set_slot8(adf::ANGRY, 16, 0);
+                    }
                     self.state.area = Some(play::TOWER_TOP);
                     self.state
                         .say("Climbing the stairs, you feel strangely disoriented.");
@@ -494,6 +533,13 @@ pub(crate) struct Game {
     pub(crate) items: items::Items,
     /// The placed people and the conversation state (docs/npcs.md).
     pub(crate) people: npcs::People,
+    /// The story memory (docs/quests.md); `None` if this build's story
+    /// code was not recognised.
+    pub(crate) plot: Option<story::Plot>,
+    /// The conversation state without the story memory.
+    pub(crate) talk_flags: npcs::Flags,
+    /// The victory pictures are showing.
+    pub(crate) ending: Option<ending::Ending>,
     /// The travel menu was opened by the Green Scroll (any town).
     pub(crate) scroll_travel: bool,
     autofight: bool,
@@ -547,6 +593,7 @@ impl Game {
                 world: &world,
                 state: &mut state,
                 bodies: Vec::new(),
+                plot: None,
             },
         );
         let (x, y) = free.unwrap_or((x, y));
@@ -568,6 +615,9 @@ impl Game {
             combat: combat::Combat::new(combat_rules(&settings_for_rules)),
             items: items::Items::new(&[]),
             people: npcs::People::default(),
+            plot: None,
+            talk_flags: npcs::Flags::default(),
+            ending: None,
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,
@@ -577,7 +627,7 @@ impl Game {
             g.items.receive(ty);
         }
         if let Some(sc) = args.score {
-            g.combat.score = sc.min(9999);
+            g.combat.score = sc.min(999_999);
         }
         if let Some(h) = args.health {
             g.combat
@@ -610,11 +660,38 @@ impl Game {
         self.items.scroll_charges = o.start.scroll.min(255) as u8;
         self.items.potion_charges = o.start.potion.min(255) as u8;
         self.people = npcs::People::new(o);
+        self.talk_flags = npcs::Flags {
+            talk: o.talk.clone(),
+            ..npcs::Flags::default()
+        };
+        self.ending = None;
+        // The story memory, freshly set up; map edits of the last game
+        // are undone first.
+        if let Some(old) = self.plot.take() {
+            for (off, _) in old.map_edits() {
+                let v = old.fresh_map_byte(off);
+                self.world.edit_map(off, v);
+            }
+        }
+        match story::Plot::new(&self.world.prog, self.world.alldata(), &self.world.objects) {
+            Ok(mut p) => {
+                // The story's own start-up leaves health alone.
+                p.m.set_var16(
+                    tol_amiga::story::adf::HEALTH,
+                    self.combat.health().max(0) as u16,
+                );
+                self.plot = Some(p);
+            }
+            Err(e) => eprintln!("tol: story not available: {e}"),
+        }
+        self.plot_sync_out(&[]);
     }
 
     /// Where the player is, for the soundtrack.
     pub(crate) fn place(&self) -> audio::Place {
-        if self.state.dungeon.is_some() {
+        if self.ending.is_some() {
+            audio::Place::Ending
+        } else if self.state.dungeon.is_some() {
             audio::Place::Dungeon
         } else if self.state.inside.is_some() {
             audio::Place::Town
@@ -652,6 +729,10 @@ impl Game {
     /// The attack button (`$5F42`): swing, and strike the first monster
     /// in reach.
     fn attack(&mut self) {
+        if self.ending.is_some() {
+            self.ending_next();
+            return;
+        }
         if self.attack != 0
             || self.combat.dead.is_some()
             || self.world_paused()
@@ -721,6 +802,7 @@ impl Game {
                         world: &self.world,
                         state: &mut state,
                         bodies: Vec::new(),
+                        plot: None,
                     },
                 )
                 .unwrap_or((x, y));
@@ -765,6 +847,10 @@ impl Game {
     }
 
     fn tick(&mut self, input: Input) {
+        if self.ending.is_some() {
+            self.ending_tick();
+            return;
+        }
         if self.world_paused() {
             return;
         }
@@ -818,6 +904,7 @@ impl Game {
                 world: &self.world,
                 state: &mut self.state,
                 bodies,
+                plot: self.plot.as_mut(),
             };
             // Magic boots: the player routine runs twice a frame (`$5792`).
             let steps = if self.items.boots { 2 } else { 1 };
@@ -842,9 +929,15 @@ impl Game {
             if !overlaps {
                 self.state.inside = None;
                 self.state.say("You leave.");
+                self.plot_exit();
             }
         }
+        for out in std::mem::take(&mut self.state.story) {
+            self.plot_sync_out(&[]);
+            self.plot_apply(&out);
+        }
         self.tick_objects();
+        self.plot_tick();
         self.update_visited();
         let ctx = self.combat_ctx(input == Input::default());
         let ev = self.combat.tick(
@@ -872,6 +965,10 @@ impl Game {
     /// The whole picture: the world (in the Amiga's small window with the
     /// classic view), the status line, the message line and any menu.
     fn draw(&mut self, f: &mut Frame) {
+        if self.ending.is_some() {
+            self.draw_ending(f);
+            return;
+        }
         let (vw, vh) = self.settings.view.window();
         if (vw, vh) == (f.w, f.h) {
             self.draw_world(f);
@@ -1006,7 +1103,7 @@ impl Game {
         );
         f.text(2, 1, &hud, [255, 255, 255]);
         let status = format!(
-            "HP {:2} G{:3} {:04}",
+            "HP {:2} G{:3} {:06}",
             self.combat.health(),
             self.items.gold,
             self.combat.score
@@ -1017,9 +1114,20 @@ impl Game {
         draw_candle(f, f.w - 10, 11, self.combat.candle_burned());
         self.draw_dialogue(f);
         if let Some((m, _)) = &self.state.message {
-            let y = f.h - 10;
-            f.fill_rect(0, y - 1, f.w, 10, [0, 0, 0]);
-            f.text(2, y, m, [255, 230, 150]);
+            // Long messages (the inventory, story news) wrap upwards.
+            let lines = play::wrap(m, (f.w.saturating_sub(4) / 8).max(10));
+            let lines = &lines[lines.len().saturating_sub(4)..];
+            let top = f.h.saturating_sub(10 * lines.len());
+            f.fill_rect(
+                0,
+                top.saturating_sub(1),
+                f.w,
+                10 * lines.len() + 1,
+                [0, 0, 0],
+            );
+            for (k, l) in lines.iter().enumerate() {
+                f.text(2, top + 10 * k, l, [255, 230, 150]);
+            }
         }
     }
 
@@ -1863,6 +1971,7 @@ mod tests {
                 world: &g.world,
                 state: &mut State::default(),
                 bodies: Vec::new(),
+                plot: None,
             };
             assert!(Player::fits(tx, ty, &terrain), "{} arrival is open", t.id);
         }

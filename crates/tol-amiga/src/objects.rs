@@ -65,7 +65,7 @@ fn find(code: &[u8], pat: &str) -> Option<usize> {
 pub fn game_string(code: &[u8], a: usize) -> Option<String> {
     let s = code.get(a..)?;
     let end = s.iter().position(|&b| b == 0)?;
-    if end > 400 {
+    if end > 2000 {
         return None;
     }
     let s: String = s[..end]
@@ -313,7 +313,10 @@ impl Text<'_> {
             let (Some(kw), Some(text)) = (self.w(e, 2), self.w(e, 0)) else {
                 break;
             };
-            if let (Some(keyword), Some(t)) = (self.s(kw), self.s(text)) {
+            let keyword = self
+                .s(kw)
+                .filter(|k| k.len() <= 40 && k.bytes().all(|b| (0x20..0x7F).contains(&b)));
+            if let (Some(keyword), Some(t)) = (keyword, self.s(text)) {
                 v.push(Topic {
                     keyword,
                     answer: Line {
