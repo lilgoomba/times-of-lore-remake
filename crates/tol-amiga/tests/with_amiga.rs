@@ -108,7 +108,7 @@ fn items_people_and_conversations_from_am_game() {
         .filter(|t| t.offer.is_some())
         .count();
     assert!(offers >= 2, "{offers} offers");
-    assert!(o.talk.iter().flatten().any(|t| t.unlock_offer.is_some()));
+    assert!(o.talk.iter().flatten().any(|t| t.question.is_some()));
     assert_eq!(item_icons(&alldata(&src)).len(), ITEM_ICON_COUNT);
 }
 
@@ -123,4 +123,60 @@ fn dungeon_areas_from_am_game() {
     assert_eq!(o.areas[3].kind, AreaKind::Outdoors);
     assert_eq!(o.areas[9].kind, AreaKind::Special);
     assert!(matches!(o.areas[0].kind, AreaKind::Building { .. }));
+}
+
+#[test]
+fn story_code_from_am_game() {
+    use tol_amiga::story::{adf, Machine, Story};
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
+    let s = Story::from_program(&prog).unwrap();
+    assert_eq!(s.block_end - s.block, adf::BLOCK_END - adf::BLOCK);
+    let pairs: Vec<(u8, u8)> = s.gifts.iter().map(|g| (g.0, g.1)).collect();
+    assert_eq!(
+        pairs,
+        vec![(0x27, 8), (0x1D, 0), (0x20, 0x24), (0x22, 0x24)]
+    );
+    assert_eq!(s.guards, [0x21, 0x23, 0x26]);
+    assert_eq!(s.guard_area, 7);
+    assert_eq!((s.uses.len(), s.takes.len()), (2, 2));
+    assert!(s.init.1 > s.init.0 && s.init.1 - s.init.0 < 0x40);
+    let o = tol_amiga::objects::Objects::from_program(&prog).unwrap();
+    let mut m = Machine::new(&prog, &alldata(&src), o.text_base, o.talk_table).unwrap();
+    for t in s.capture_text {
+        assert!(m.message(t).is_some_and(|t| t.len() > 10));
+    }
+    for hp in s.hit_points {
+        assert!(m.r8(hp + 1) > 0, "hit point table");
+    }
+    // The set-up starts the quest at stage 0 and the scripts run.
+    m.set_var16(adf::QUEST, 7);
+    let out = m.run_init();
+    assert!(out.error.is_none() && out.stopped, "{out:?}");
+    assert_eq!(m.var16(adf::QUEST), 0);
+    let out = m.run_action(0);
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(m.var16(adf::QUEST), 1, "action 0 accepts the quest");
+    // Every gift handler, use and take hook runs to its end.
+    for &(ty, to, h) in &s.gifts.clone() {
+        let mut d = [0; 8];
+        d[0] = ty as u32;
+        d[1] = to as u32;
+        let out = m.run(h, d, &[]);
+        assert!(out.error.is_none(), "gift {ty:#x}: {out:?}");
+        assert!(!out.messages.is_empty(), "gift {ty:#x} says something");
+    }
+    let v = s.victory;
+    let take = s.takes[1].1;
+    let out = m.run(take, [0; 8], &[]);
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(m.r16(v), 1, "taking the Medallion wins");
+    for &(_, h) in &s.uses.clone() {
+        let out = m.run(h, [0; 8], &[]);
+        assert!(out.error.is_none(), "{out:?}");
+    }
+    let out = m.run(s.door, [0; 8], &[s.door_general]);
+    assert!(out.error.is_none(), "{out:?}");
+    let out = m.run(s.exit, [0; 8], &[]);
+    assert!(out.error.is_none(), "{out:?}");
 }

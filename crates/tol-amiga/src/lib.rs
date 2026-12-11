@@ -19,10 +19,12 @@ pub mod adf;
 pub mod assets;
 pub mod bytekiller;
 pub mod graphics;
+pub mod m68k;
 pub mod maps;
 pub mod objects;
 pub mod program;
 pub mod source;
+pub mod story;
 
 #[cfg(test)]
 pub(crate) mod testutil;

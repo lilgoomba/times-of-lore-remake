@@ -150,8 +150,6 @@ pub struct Talk {
     pub question: Option<Question>,
     pub topics: Vec<Topic>,
     pub offer: Option<Offer>,
-    /// What a yes with action 8 unlocks (the bootmaker: "Buy Boots").
-    pub unlock_offer: Option<Offer>,
 }
 
 /// Number of areas (`$7C84`: `andi.w #$f,d0`).
@@ -186,8 +184,13 @@ pub struct Objects {
     pub kind_cells: Vec<[u16; 4]>,
     /// Per object slot: the name ("Person A", "Innkeeper").
     pub names: Vec<String>,
-    /// Per object slot: the conversation script, if any.
+    /// Per object slot: the conversation script, if any, as the game
+    /// starts (story events re-point them; see [`read_talk`]).
     pub talk: Vec<Option<Talk>>,
+    /// Code addresses of the conversation text base (`$D2D0`) and the
+    /// per-slot record pointer table (`$11F8C`).
+    pub text_base: usize,
+    pub talk_table: usize,
     /// The 16 teleport areas (dungeons, tunnels, the tower top).
     pub areas: Vec<Area>,
     /// Starting gold, food portions, Green Scroll travels and Brown
@@ -207,6 +210,39 @@ pub struct Start {
 struct Text<'a> {
     code: &'a [u8],
     base: usize,
+}
+
+/// The conversation record of object `slot` in a memory image `mem`
+/// (code addresses): `talk_table` holds one long per slot pointing at a
+/// record of five node offsets from `text_base`. Story events rewrite
+/// records, pointers and nodes, so the remake reads them from its model
+/// of the game's memory each time.
+pub fn read_talk(mem: &[u8], text_base: usize, talk_table: usize, slot: usize) -> Option<Talk> {
+    let rec = be32(mem, talk_table + 4 * slot)?;
+    if rec == 0 || rec + 10 > mem.len() {
+        return None;
+    }
+    let text = Text {
+        code: mem,
+        base: text_base,
+    };
+    let f = |i: usize| be16(mem, rec + 2 * i).unwrap_or(0xFFFF);
+    Some(Talk {
+        greeting: text.line(f(0)),
+        chitchat: text.line(f(1)),
+        question: text.question(f(2)),
+        topics: text.topics(f(3)),
+        offer: text.offer(f(4)),
+    })
+}
+
+/// The string at node offset `off` from the text base (keywords).
+pub fn node_string(mem: &[u8], text_base: usize, off: u16) -> Option<String> {
+    Text {
+        code: mem,
+        base: text_base,
+    }
+    .s(off)
 }
 
 impl Text<'_> {
@@ -395,38 +431,9 @@ impl Objects {
         let window = &code[t..(t + 0x60).min(code.len())];
         let b = find(window, "41 f9 ?? ?? ?? ?? d0 c4").ok_or_else(|| missing("text base"))?;
         let base = be32(window, b + 2).ok_or("AM-GAME: bad operand")?;
-        let text = Text { code, base };
-        // Action 8 (`$B05A`): `move.w #-1,Q; move.w #NODE,O` re-points the
-        // record's question (Q) and offer (O = Q + 4) fields.
-        let unlock = find(
-            code,
-            "33 fc ff ff ?? ?? ?? ?? 33 fc ?? ?? ?? ?? ?? ?? 42 39",
-        )
-        .and_then(|u| {
-            let q = be32(code, u + 4)?;
-            let node = be16(code, u + 10)?;
-            let o = be32(code, u + 12)?;
-            (o == q + 4).then_some((q - 4, node))
-        });
-        let mut talk = Vec::with_capacity(OBJECT_SLOTS);
-        for slot in 0..OBJECT_SLOTS {
-            let rec = be32(code, ta + 4 * slot).ok_or("AM-GAME: conversation table cut short")?;
-            if rec == 0 || rec + 10 > code.len() {
-                talk.push(None);
-                continue;
-            }
-            let f = |i: usize| be16(code, rec + 2 * i).unwrap_or(0xFFFF);
-            talk.push(Some(Talk {
-                greeting: text.line(f(0)),
-                chitchat: text.line(f(1)),
-                question: text.question(f(2)),
-                topics: text.topics(f(3)),
-                offer: text.offer(f(4)),
-                unlock_offer: unlock
-                    .filter(|&(r, _)| r == rec)
-                    .and_then(|(_, node)| text.offer(node)),
-            }));
-        }
+        let talk = (0..OBJECT_SLOTS)
+            .map(|slot| read_talk(code, base, ta, slot))
+            .collect();
         // Areas: `lea KINDS,a0; move.b (a0,d0.w),d1; cmpi.b #$ff,d1` and
         // `lea VIEWS,a0; add.w d0,d0; add.w d0,d0; move.w (a0,d0.w),X;
         // move.w 2(a0,d0.w),Y`.
@@ -478,6 +485,8 @@ impl Objects {
             kind_cells,
             names,
             talk,
+            text_base: base,
+            talk_table: ta,
             areas,
             start,
         })

@@ -279,9 +279,6 @@ impl People {
     /// What the person sells now.
     pub fn offer(&self, slot: usize) -> Option<Offer> {
         let t = self.talk.get(slot)?.as_ref()?;
-        if self.flags.contains(&format!("unlocked:{slot}")) {
-            return t.unlock_offer.clone().or_else(|| t.offer.clone());
-        }
         t.offer.clone()
     }
 }
@@ -324,8 +321,7 @@ mod tests {
                 keyword: "Topic A".into(),
                 answer: line("north", Some("Topic B"), None),
             }],
-            offer: None,
-            unlock_offer: Some(Offer {
+            offer: Some(Offer {
                 text: "77 gold".into(),
                 label: "Boots".into(),
                 price: 77,
@@ -358,7 +354,6 @@ mod tests {
         assert_eq!(p.topics(6), vec!["Topic A".to_string()]);
         assert_eq!(p.ask(6, "Topic A").unwrap().0, "north");
         assert!(p.keywords.contains(&"Topic B".to_string()));
-        assert!(p.offer(6).is_none());
         assert_eq!(p.question(6).as_deref(), Some("boots?"));
         assert_eq!(p.answer(6, true).unwrap(), ("good".into(), Deed::Unlock));
         assert_eq!(p.offer(6).unwrap().price, 77);
