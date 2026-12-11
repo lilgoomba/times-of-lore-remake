@@ -230,6 +230,18 @@ impl Text<'_> {
             action: self.w(off, 2).filter(|a| a & 0x8000 == 0),
         })
     }
+    /// A reply to yes or no: text, keyword learned, keyword forgotten,
+    /// action.
+    fn reply(&self, off: u16) -> Option<Line> {
+        if off & 0x8000 != 0 {
+            return None;
+        }
+        Some(Line {
+            text: self.s(self.w(off, 0)?)?,
+            learn: self.w(off, 1).and_then(|k| self.s(k)),
+            action: self.w(off, 3).filter(|a| a & 0x8000 == 0),
+        })
+    }
     fn question(&self, off: u16) -> Option<Question> {
         if off & 0x8000 != 0 {
             return None;
@@ -238,8 +250,8 @@ impl Text<'_> {
         Some(Question {
             text: self.s(t)?,
             learn: self.w(off, 1).and_then(|k| self.s(k)),
-            yes: self.line(self.w(off, 3)?).unwrap_or_default(),
-            no: self.line(self.w(off, 4)?).unwrap_or_default(),
+            yes: self.reply(self.w(off, 3)?).unwrap_or_default(),
+            no: self.reply(self.w(off, 4)?).unwrap_or_default(),
         })
     }
     fn offer(&self, off: u16) -> Option<Offer> {

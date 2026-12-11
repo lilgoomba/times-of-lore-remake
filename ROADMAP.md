@@ -42,46 +42,40 @@ Each step is checked against the Amiga original running in an emulator.
   player's own ROM, played by the NES sound driver on an embedded 6502 +
   2A03 APU; overworld and town music in `tol`, music on/off and volume
   settings ([docs/nes-music.md](docs/nes-music.md))
+- [x] **Combat** ([docs/combat.md](docs/combat.md)): the Amiga spawner,
+  score ramp, chase AI, melee reach, monster missile, health candle,
+  death and restart, score; Classic and Remastered rules
+- [x] **Items** ([docs/items.md](docs/items.md)): the 48 item slots, names
+  and icons read from the player's files; Take / Drop / Use / Give /
+  Inventory / Examine, gold and food, the 10-item pack, monster drops,
+  potions, scrolls (the green scroll's travel), the ring, boots (double
+  speed), the thrown dagger and magic axe, keys and locked doors; saves
+  keep everything (older saves still load)
+- [x] **People and dialogue** ([docs/npcs.md](docs/npcs.md)): the placed
+  people with their names and sprites, slow wandering, Talk with the
+  game's own conversation scripts (greeting, chitchat, yes/no questions,
+  keywords and "ask about", actions), Give, shops (holy water, boots,
+  magic axe), the innkeepers of all seven inns (lodging 10 gold, full
+  health, inn save; provisions)
+- [x] **Dungeons** ([docs/dungeons.md](docs/dungeons.md)): the 16 area
+  teleports, the two dungeons (white key for the western one), stairs
+  out, the tower top and the secret tunnel; dungeon monsters (level 4),
+  the drain near the Lyche and the Grey Abbot, the NES dungeon song
+- [x] **Remastered layer, part 2**: all 15 NES QoL items are in
+  ([docs/nes-qol.md](docs/nes-qol.md#implementation-status))
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
-- [ ] **1. Amiga game data**
-  - Map transitions (doors outside building placements: dungeons etc.)
-  - Fixed NPC placement (probably in the `SAVEGAME.DAT` state), objects
-    and items
-  - Text: dialogue, messages, item and NPC names (`AMERICAN.GRA`)
-- [ ] **2. Interiors**: the exact exit rule (attribute 5 timer),
-  dungeons
-- [ ] **3. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
+- [ ] **1. Story and quests**: the plot actions in the conversations
+  (4, 5, 6, 9), quest flags, the story items' uses, the ending
+- [ ] **2. People**: the Amiga AI and day/night schedules (`$36A4`,
+  `$1E56`), guards and crimes against placed people (`$427E`, `$53BA`),
+  rumours at the inns, the temple skeletons' respawn (`$12EC`)
+- [ ] **3. Items, details**: hunger (`$19D2`), Examine descriptions,
+  sounds (take `$1A`, hit `$13`, death `1`), the bed at the inn and the
+  night's healing steps
+- [ ] **4. Interiors**: the exact exit rule (attribute 5 timer)
+- [ ] **5. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
   icon bar, message window
-- [ ] **4. NPCs and dialogue**: placement, movement, conversation,
-  shops, inns
-- [ ] **5. Combat**: real-time combat, weapons, magic items, monsters,
-  damage ([docs/combat.md](docs/combat.md))
-  - [x] Decode the Amiga rules: spawner, kinds and hit points per
-    character, score ramp, chase AI, melee reach, missile, health and
-    candle, regeneration, death, score table, drops
-  - [x] Monsters outdoors (spawn, chase, bump, die with remains), melee,
-    the monster missile, health candle + HP, death and restart from the
-    last save, score; Classic and Remastered rules
-  - [ ] Monsters in dungeons (which interiors are dungeons: `$111F2`/`$111F4`)
-  - [ ] Food and hunger, dropped items, thrown dagger/axe (need items)
-  - [ ] NPC objects (the 72 placed characters, guards and crimes, the
-    temple skeletons' respawn `$12EC`)
-  - [ ] Sound effects (hit `0x13`, death `1`), item graphics for missiles
-- [ ] **6. Quests**: quest flags, items, the main story through to the
-  ending
-- [ ] **7. Remastered layer, part 2**: the NES QoL items that wait on
-  the systems above (all have their setting already):
-  - [ ] 5 dagger returns, 7 axe never sticks: needs combat (step 5)
-  - [ ] 6 boots stay on after sleeping: needs items and inns (steps 4-5)
-  - [x] 8 townsfolk hard to hit by accident: the daytime townsfolk need a
-    second strike (placed NPCs still to come)
-  - [ ] 10 walk-over pickup: needs items
-  - [x] 12 fewer/weaker monsters, no missiles; 13 no score ramp
-  - [ ] 14 gentler traps: needs dungeons and traps
-  - [ ] Lodging with the real innkeepers (gold, health), inns of every
-    town; the green scroll as an item that opens fast travel
-  - [ ] 4 music: separate work (the settings hook exists)
-  - [ ] Gamepad remapping, filters
+- [ ] **6. Remastered extras**: gamepad remapping, filters

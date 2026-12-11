@@ -382,16 +382,22 @@ impl Game {
         });
     }
 
+    /// Start talking: the greeting, or else the person's question
+    /// (`$1B54`).
     fn start_talk(&mut self, slot: usize) {
+        let who = self.people.name(slot);
         if let Some((text, deed)) = self.people.greet(slot) {
-            let who = self.people.name(slot);
             self.speak(&who, &text);
             self.deed(deed);
+            self.open_menu(Page::Talk(slot));
+        } else if let Some(q) = self.people.question(slot) {
+            self.speak(&who, &q);
+            self.open_menu(Page::Talk(slot));
+            self.open_menu(Page::Reply(slot));
         } else {
-            let who = self.people.name(slot);
             self.speak(&who, "...");
+            self.open_menu(Page::Talk(slot));
         }
-        self.open_menu(Page::Talk(slot));
     }
 
     pub(crate) fn do_say(&mut self, slot: usize, s: Say) {

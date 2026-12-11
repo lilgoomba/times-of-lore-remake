@@ -47,8 +47,8 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   (with the game paused), save anywhere in 8 slots plus quick save and the
   inn save, fast travel between visited towns, corner assist, a full or
   16:9 view (or the Amiga's small window), the NES button layout, and a
-  settings file. See [docs/nes-qol.md](docs/nes-qol.md) for what is done
-  and what waits for items and NPCs.
+  settings file, plus the item, inn and dungeon changes below: all 15
+  NES items are in ([docs/nes-qol.md](docs/nes-qol.md)).
 - **Combat** with the Amiga rules decoded from `AM-GAME`: monsters spawn
   at the edge of the view (more and nastier as the score rises), chase
   you and bump for damage, skeletons and beasts throw missiles, and the
@@ -58,6 +58,20 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   monsters, no missiles, no score ramp and a warning before you strike a
   townsperson; `--classic` keeps the Amiga rules. Details:
   [docs/combat.md](docs/combat.md).
+- **Items, people and dungeons** read from your own `AM-GAME` at run
+  time: items lie in the world and in people's hands; take, drop, use and
+  give them; gold, food, potions, scrolls, the ring, the magic boots, keys
+  for locked doors, and the dagger and magic axe that you throw when
+  nothing is in reach. The placed townsfolk, guards and characters stand
+  in the towns and talk with the game's own lines (greetings, questions,
+  keywords to ask about); some sell things, and the innkeepers of all
+  seven inns rent rooms (10 gold: rest, heal, save). The two dungeons are
+  reachable (one needs the white key), with their own monsters and the
+  NES dungeon music. Remastered: walk-over pickup, the dagger and axe
+  always come back, boots stay on overnight, people are never struck by
+  accident, the Lyche's drain is halved. Details:
+  [docs/items.md](docs/items.md), [docs/npcs.md](docs/npcs.md),
+  [docs/dungeons.md](docs/dungeons.md).
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
 - **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
   NES soundtrack (overworld and town music) by running the NES game's own

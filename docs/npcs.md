@@ -63,7 +63,7 @@ words, offsets from the text base `$D2D0` (−1 = none):
 | --- | --- | --- |
 | 0 greeting | said when the player comes near (`$1C6C`, once) | text, keyword learned, action |
 | 1 chitchat | "Start chitchat" | text, keyword learned, action |
-| 2 question | `$1B54`: the person asks; "Reply yes/no" | text, keyword learned, keyword forgotten, yes node, no node |
+| 2 question | `$1B54`: the person asks; "Reply yes/no" | text, keyword learned, keyword forgotten, yes node, no node; each reply is text, keyword learned, keyword forgotten, action |
 | 3 topics | "Ask about" (`$A784`) | count − 1, then entries of text, keyword learned, keyword, action |
 | 4 offer | a shop (`$1BFC`, "Buy …", `$AE96`) | text, keyword learned, label, price, item type, name |
 
