@@ -8,6 +8,7 @@
 //!   sprite cells (4 colour planes + mask)
 //! - [`maps`]: top-down map graphics and data in `ALLDATA.CRN`: 8x8 map
 //!   tiles, map pieces, the outdoor world tree and the 8x8 font
+//! - [`objects`]: items, people and conversations in `AM-GAME`, item icons
 //! - [`program`]: building placements and door data in `AM-GAME`
 //! - [`source`]: opens either an ADF or a folder of extracted / WHDLoad
 //!   files and finds the game files by name
@@ -19,6 +20,7 @@ pub mod assets;
 pub mod bytekiller;
 pub mod graphics;
 pub mod maps;
+pub mod objects;
 pub mod program;
 pub mod source;
 

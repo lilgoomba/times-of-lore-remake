@@ -76,3 +76,51 @@ fn building_placements_from_am_game() {
     let t = world_tile_index(&d, q.x, q.y).unwrap();
     assert_eq!(t, world_tile_index(&d, q.x + 4, q.y + 4).unwrap());
 }
+
+#[test]
+fn items_people_and_conversations_from_am_game() {
+    use tol_amiga::objects::{item_icons, Objects, ITEM_ICON_COUNT, ITEM_TYPES};
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").unwrap()).unwrap();
+    let o = Objects::from_program(&prog).unwrap();
+    assert_eq!(o.item_names.len(), ITEM_TYPES);
+    // The eight dagger frames share one name, as do the eight axe frames.
+    assert!(o.item_names[6..14].iter().all(|n| *n == o.item_names[6]));
+    assert!(o.item_names[14..22].iter().all(|n| *n == o.item_names[14]));
+    assert!(o.items.len() >= 30, "{} items", o.items.len());
+    assert!(o.items.iter().any(|i| i.ty == 6 && i.owner == -1));
+    assert!(o.npcs.len() >= 60, "{} people", o.npcs.len());
+    // The seven innkeepers (kind 1), one per inn.
+    let inns: Vec<usize> = o
+        .npcs
+        .iter()
+        .filter(|n| n.kind == 1)
+        .map(|n| n.slot)
+        .collect();
+    assert_eq!(inns.len(), 7, "{inns:?}");
+    let talkers = o.talk.iter().flatten().count();
+    assert!(talkers >= 40, "{talkers} conversation scripts");
+    assert!(inns.iter().all(|&s| o.talk[s].is_some()));
+    let offers = o
+        .talk
+        .iter()
+        .flatten()
+        .filter(|t| t.offer.is_some())
+        .count();
+    assert!(offers >= 2, "{offers} offers");
+    assert!(o.talk.iter().flatten().any(|t| t.unlock_offer.is_some()));
+    assert_eq!(item_icons(&alldata(&src)).len(), ITEM_ICON_COUNT);
+}
+
+#[test]
+fn dungeon_areas_from_am_game() {
+    use tol_amiga::objects::{AreaKind, Objects};
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").unwrap()).unwrap();
+    let o = Objects::from_program(&prog).unwrap();
+    // Areas 2 and 3 are the two dungeons on the outdoor map.
+    assert_eq!(o.areas[2].kind, AreaKind::Outdoors);
+    assert_eq!(o.areas[3].kind, AreaKind::Outdoors);
+    assert_eq!(o.areas[9].kind, AreaKind::Special);
+    assert!(matches!(o.areas[0].kind, AreaKind::Building { .. }));
+}
