@@ -16,8 +16,42 @@ pub enum Page {
     Load,
     Travel,
     Settings,
-    /// Talking to the innkeeper (stand-in until NPCs exist).
+    /// The inn menu when no innkeeper is in reach (lodging only).
     Inn,
+    /// Choose an item or person for a command.
+    Pick(Pick),
+    /// Talking to the person in this object slot.
+    Talk(usize),
+    /// "Ask about": the keywords this person knows about.
+    Topics(usize),
+    /// Answer the person's question.
+    Reply(usize),
+}
+
+/// What a [`Page::Pick`] list is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Take,
+    Drop,
+    Use,
+    Give,
+    /// Give the item in this slot: choose the person.
+    GiveTo(usize),
+    Talk,
+}
+
+/// A conversation choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Say {
+    Chitchat,
+    Question,
+    Topics,
+    Ask(usize),
+    Yes,
+    No,
+    Buy,
+    Lodge,
+    Provisions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +68,10 @@ pub enum Action {
     ClassicPreset,
     RemasteredPreset,
     Lodge,
+    /// An entry of a [`Page::Pick`] list (item slot or person slot).
+    Pick(Pick, usize),
+    /// A conversation choice with the person in this object slot.
+    Say(usize, Say),
     Quit,
 }
 

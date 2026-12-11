@@ -95,7 +95,7 @@ impl Game {
         self.menu.push(page, title, items);
     }
 
-    fn refresh_menu(&mut self) {
+    pub(crate) fn refresh_menu(&mut self) {
         if let Some(page) = self.menu.top().map(|s| s.page) {
             let (_, items) = self.page_items(page);
             self.menu.refresh(items);
@@ -117,7 +117,7 @@ impl Game {
         let s = &self.settings;
         match page {
             Page::Command => {
-                let talk = if self.in_inn() {
+                let talk = if self.innkeeper_near().is_some() {
                     "Talk to the innkeeper"
                 } else {
                     "Talk"
@@ -200,6 +200,7 @@ impl Game {
                     .iter()
                     .map(|t| {
                         let known = s.fast_travel == FastTravel::All
+                            || self.scroll_travel
                             || self.visited.iter().any(|v| v == t.id);
                         let label = if known { t.name } else { "???" };
                         let value = if here == Some(t.id) {
@@ -243,11 +244,16 @@ impl Game {
             Page::Inn => {
                 let items = vec![
                     Item::new("Ask for lodging", Action::Lodge)
+                        .value(format!("{} gold", crate::play::LODGING_GOLD))
                         .help("a night's rest; the game is saved at the inn"),
                     Item::new("Goodbye", Action::Close),
                 ];
                 ("Innkeeper".into(), items)
             }
+            Page::Pick(p) => self.pick_items(p),
+            Page::Talk(slot) => self.talk_items(slot),
+            Page::Topics(slot) => self.topic_items(slot),
+            Page::Reply(slot) => self.reply_items(slot),
         }
     }
 
@@ -292,6 +298,8 @@ impl Game {
                 self.menu.close();
                 self.lodge();
             }
+            Action::Pick(p, n) => self.do_pick(p, n),
+            Action::Say(slot, s) => self.do_say(slot, s),
             Action::Quit => self.quit = true,
         }
     }
@@ -306,32 +314,15 @@ impl Game {
         self.refresh_menu();
     }
 
-    /// The Amiga command icons. Most need systems that are not built yet
-    /// (NPCs, items); they say so.
-    fn command(&mut self, c: &str) {
-        self.menu.close();
-        match c {
-            "talk" if self.in_inn() => self.open_menu(Page::Inn),
-            "talk" => self.state.say("There is no one close enough to talk to."),
-            "examine" => {
-                let m = format!("You look around: {}.", self.place_name());
-                self.state.say(m);
-            }
-            "inventory" => self.state.say("Your pouch is empty."),
-            "drop" => self.state.say("You have nothing to drop."),
-            "take" => self.state.say("There is nothing here to take."),
-            "use" => self.state.say("You have nothing to use."),
-            "give" => self.state.say("You have nothing to give."),
-            _ => {}
-        }
-    }
-
-    /// Lodging at an inn: rest and save to the inn slot, as the Amiga
-    /// game does. A night's rest restores health (assumed; gold is not
-    /// in the remake yet).
+    /// Lodging at an inn (`$AC6A`): pay 10 gold, sleep (health comes
+    /// back, +2 a step through the night), and the game is saved at the
+    /// inn. Classic rules take the boots off (NES QoL item 6 keeps them).
     pub(crate) fn lodge(&mut self) {
-        if !self.in_inn() {
+        if !self.in_inn() && self.innkeeper_near().is_none() {
             self.state.say("You can only take lodging at an inn.");
+            return;
+        }
+        if !self.pay_lodging() {
             return;
         }
         self.combat.set_health(crate::combat::MAX_HEALTH);
@@ -364,6 +355,27 @@ impl Game {
             place: self.place_name(),
             health: self.combat.health(),
             score: self.combat.score,
+            items: self
+                .items
+                .slots
+                .iter()
+                .map(|s| [s.ty as i16, s.x, s.y, s.layer, s.building, s.owner])
+                .collect(),
+            pack: self.items.pack.clone(),
+            gold: self.items.gold,
+            food: self.items.food,
+            boots: self.items.boots,
+            charges: (self.items.scroll_charges, self.items.potion_charges),
+            dungeon: self.state.dungeon,
+            gone: self
+                .people
+                .list
+                .iter()
+                .filter(|p| p.gone)
+                .map(|p| p.slot)
+                .collect(),
+            keywords: self.people.keywords.clone(),
+            flags: self.people.flags.iter().cloned().collect(),
         }
     }
 
@@ -401,6 +413,38 @@ impl Game {
             });
         self.combat.score = g.score.min(9999);
         self.combat.clear_field();
+        // Items and people; older saves have none: the starting state.
+        self.reset_objects();
+        if !g.items.is_empty() && g.items.len() == self.items.slots.len() {
+            for (s, w) in self.items.slots.iter_mut().zip(&g.items) {
+                *s = crate::items::Slot {
+                    ty: w[0].clamp(0, 127) as u8,
+                    x: w[1],
+                    y: w[2],
+                    layer: w[3],
+                    building: w[4],
+                    owner: w[5],
+                };
+            }
+            self.items.pack = g
+                .pack
+                .iter()
+                .copied()
+                .filter(|&p| p < self.items.slots.len())
+                .collect();
+            self.items.gold = g.gold;
+            self.items.food = g.food;
+            self.items.boots = g.boots;
+            self.items.scroll_charges = g.charges.0;
+            self.items.potion_charges = g.charges.1;
+        }
+        for p in self.people.list.iter_mut() {
+            p.gone = g.gone.contains(&p.slot);
+        }
+        self.people.keywords = g.keywords.clone();
+        self.people.flags = g.flags.iter().cloned().collect();
+        self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
+        self.state.dialogue = None;
     }
 
     fn write_slot(&self, slot: Slot) -> Result<(), String> {
@@ -453,10 +497,13 @@ impl Game {
 
     pub(crate) fn travel_to(&mut self, id: &str) {
         let Some(t) = travel::town(id) else { return };
-        if self.settings.fast_travel == FastTravel::Off {
+        let scroll = std::mem::take(&mut self.scroll_travel);
+        if self.settings.fast_travel == FastTravel::Off && !scroll {
             return;
         }
-        if self.settings.fast_travel == FastTravel::Visited && !self.visited.iter().any(|v| v == id)
+        if !scroll
+            && self.settings.fast_travel == FastTravel::Visited
+            && !self.visited.iter().any(|v| v == id)
         {
             self.state.say("You have not been there yet.");
             return;
@@ -477,6 +524,7 @@ impl Game {
                 self.player.y = y;
                 self.player.walk = 0;
                 self.state.inside = None;
+                self.state.dungeon = None;
                 self.state.say(format!("You travel to {}.", t.name));
             }
             None => self.state.say(format!("The way to {} is lost.", t.name)),

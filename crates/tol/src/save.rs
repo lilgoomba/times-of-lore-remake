@@ -63,6 +63,32 @@ pub struct SaveGame {
     /// Player health (0 in saves from before combat: full health).
     pub health: i32,
     pub score: u32,
+    /// Item slots (type, x, y, layer, building, owner); empty in saves
+    /// from before items: the starting table is used.
+    pub items: Vec<[i16; 6]>,
+    /// Carried item slots, in order.
+    pub pack: Vec<usize>,
+    pub gold: u16,
+    pub food: u16,
+    pub boots: bool,
+    /// Green Scroll and Brown Potion uses left.
+    pub charges: (u8, u8),
+    /// The dungeon area (2 or 3, or 9 for the tower top) the player is in.
+    pub dungeon: Option<u8>,
+    /// Object slots of people who are gone (killed, banished).
+    pub gone: Vec<usize>,
+    /// Conversation keywords the player knows.
+    pub keywords: Vec<String>,
+    /// Conversation state: slots that have greeted, offers unlocked,
+    /// quest flags (`name` or `name:slot`).
+    pub flags: Vec<String>,
+}
+
+fn list<T: ToString>(v: &[T], sep: &str) -> String {
+    v.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 impl SaveGame {
@@ -77,6 +103,23 @@ impl SaveGame {
         s += &format!("play_ticks = {}\n", self.play_ticks);
         s += &format!("place = {}\n", self.place.replace('\n', " "));
         s += &format!("health = {}\nscore = {}\n", self.health, self.score);
+        if !self.items.is_empty() {
+            let it: Vec<String> = self.items.iter().map(|i| list(i, ":")).collect();
+            s += &format!("items = {}\n", it.join(";"));
+            s += &format!("pack = {}\n", list(&self.pack, ","));
+        }
+        s += &format!("gold = {}\nfood = {}\n", self.gold, self.food);
+        s += &format!("boots = {}\n", u8::from(self.boots));
+        s += &format!("charges = {},{}\n", self.charges.0, self.charges.1);
+        if let Some(d) = self.dungeon {
+            s += &format!("dungeon = {d}\n");
+        }
+        s += &format!("gone = {}\n", list(&self.gone, ","));
+        let clean = |v: &[String]| -> Vec<String> {
+            v.iter().map(|k| k.replace([';', '\n'], " ")).collect()
+        };
+        s += &format!("keywords = {}\n", clean(&self.keywords).join(";"));
+        s += &format!("flags = {}\n", clean(&self.flags).join(";"));
         s
     }
 
@@ -113,6 +156,58 @@ impl SaveGame {
                 "place" => g.place = v.to_string(),
                 "health" => g.health = num(k, v)?.clamp(0, 99) as i32,
                 "score" => g.score = num(k, v)?.clamp(0, 9999) as u32,
+                "items" => {
+                    g.items = v
+                        .split(';')
+                        .filter(|e| !e.trim().is_empty())
+                        .map(|e| {
+                            let w: Vec<i16> = e
+                                .split(':')
+                                .map(|n| n.trim().parse::<i16>().map_err(|e| format!("items: {e}")))
+                                .collect::<Result<_, _>>()?;
+                            <[i16; 6]>::try_from(w)
+                                .map_err(|_| "items: expected 6 numbers".to_string())
+                        })
+                        .collect::<Result<_, String>>()?
+                }
+                "pack" => {
+                    g.pack = v
+                        .split(',')
+                        .filter(|e| !e.trim().is_empty())
+                        .map(|e| num(k, e.trim()).map(|n| n.max(0) as usize))
+                        .collect::<Result<_, _>>()?
+                }
+                "gold" => g.gold = num(k, v)?.clamp(0, 65535) as u16,
+                "food" => g.food = num(k, v)?.clamp(0, 65535) as u16,
+                "boots" => g.boots = num(k, v)? != 0,
+                "charges" => {
+                    let (a, b) = v.split_once(',').ok_or("charges: expected a,b")?;
+                    g.charges = (
+                        num(k, a.trim())?.clamp(0, 255) as u8,
+                        num(k, b.trim())?.clamp(0, 255) as u8,
+                    );
+                }
+                "dungeon" => g.dungeon = Some(num(k, v)?.clamp(0, 15) as u8),
+                "gone" => {
+                    g.gone = v
+                        .split(',')
+                        .filter(|e| !e.trim().is_empty())
+                        .map(|e| num(k, e.trim()).map(|n| n.max(0) as usize))
+                        .collect::<Result<_, _>>()?
+                }
+                "keywords" | "flags" => {
+                    let l: Vec<String> = v
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if k == "keywords" {
+                        g.keywords = l;
+                    } else {
+                        g.flags = l;
+                    }
+                }
                 _ => {}
             }
         }
@@ -175,7 +270,26 @@ mod tests {
             place: "Eralan".into(),
             health: 57,
             score: 123,
+            items: vec![[6, 709, 326, 2, 40, -1], [14, -1, -1, 3, -1, 128]],
+            pack: vec![1],
+            gold: 17,
+            food: 2,
+            boots: true,
+            charges: (2, 3),
+            dungeon: Some(2),
+            gone: vec![52],
+            keywords: vec!["Topic A".into(), "Topic B".into()],
+            flags: vec!["greeted:6".into()],
         }
+    }
+
+    #[test]
+    fn old_saves_still_load() {
+        let old = "tol-save 1\nx = 10\ny = 20\nfacing = 1\nhealth = 50\n";
+        let g = SaveGame::from_text(old).unwrap();
+        assert_eq!((g.x, g.y, g.health), (10, 20, 50));
+        assert!(g.items.is_empty() && g.pack.is_empty());
+        assert_eq!((g.gold, g.boots, g.dungeon), (0, false, None));
     }
 
     #[test]

@@ -184,6 +184,8 @@ pub struct Rules {
     /// Right-facing attacks reach as far as the other directions (the
     /// Amiga code never shifts the probe for "right").
     pub fix_right_reach: bool,
+    /// Multiplies damage from the surroundings (Remastered 0.5).
+    pub trap_damage: f32,
 }
 
 impl Rules {
@@ -196,6 +198,7 @@ impl Rules {
             score_ramp: true,
             protect_townsfolk: false,
             fix_right_reach: false,
+            trap_damage: 1.0,
         }
     }
 }
@@ -268,6 +271,8 @@ pub enum Event {
     PlayerHit,
     MonsterHit,
     MonsterKilled(u8),
+    /// A killed monster dropped something at this tile (`$41DC`).
+    Dropped(i64, i64),
     Died,
 }
 
@@ -318,6 +323,11 @@ pub struct Combat {
     pub dead: Option<u32>,
     /// Protect townsfolk: (slot, ticks left) after a warning.
     warned: Option<(usize, u32)>,
+    /// White Scroll (`$4446`): monster updates left frozen.
+    pub frozen: u32,
+    /// Ring (`$11268`/`$1126A`): updates left in which monsters wander
+    /// instead of chasing.
+    pub calm: u32,
     pub rules: Rules,
 }
 
@@ -336,6 +346,8 @@ impl Combat {
             clock: 0,
             dead: None,
             warned: None,
+            frozen: 0,
+            calm: 0,
             rules,
         }
     }
@@ -407,6 +419,21 @@ impl Combat {
         (LEVEL_CHANCE[level.min(4)] as f32 * self.rules.spawn_rate) as i32
     }
 
+    /// Damage from the surroundings rather than a monster (the drain
+    /// near the Lyche and the Grey Abbot, `$B3D8`), scaled by the
+    /// difficulty's trap multiplier (NES QoL item 14).
+    pub fn hazard(&mut self, points: i32) -> Vec<Event> {
+        let mut ev = Vec::new();
+        if self.dead.is_some() {
+            return ev;
+        }
+        let q = ((points * Q) as f32 * self.rules.trap_damage).round() as i32;
+        self.health_q -= q.max(1);
+        self.player_flash = 2;
+        ev.push(Event::PlayerHit);
+        ev
+    }
+
     fn damage_player(&mut self, points: i32, ev: &mut Vec<Event>) {
         let q = ((points * Q) as f32 * self.rules.monster_damage).round() as i32;
         self.health_q -= q.max(1);
@@ -464,7 +491,12 @@ impl Combat {
             } else {
                 self.despawn(ctx);
             }
-            self.update_monsters(ctx, ground, &mut ev);
+            if self.frozen > 0 {
+                self.frozen -= 1;
+            } else {
+                self.update_monsters(ctx, ground, &mut ev);
+            }
+            self.calm = self.calm.saturating_sub(1);
         }
         self.step_missile(ctx, ground, &mut ev);
         if self.counter & 0x3F == 0 && ctx.still {
@@ -666,7 +698,7 @@ impl Combat {
             if !m.alive() {
                 continue;
             }
-            if m.ty == TOWNSFOLK && self.crime.is_none() {
+            if (m.ty == TOWNSFOLK && self.crime.is_none()) || self.calm > 0 {
                 self.wander(i, ctx, g);
             } else {
                 let thrower = m.ty == 18 || m.ty == 20 || m.ty == TOWNSFOLK;
@@ -820,6 +852,33 @@ impl Combat {
         (Strike::Hit { slot, killed }, ev)
     }
 
+    /// A thrown dagger or axe reaching tile (tx, ty): one hit point off
+    /// the first monster there. `None` if nothing was hit.
+    pub fn hit_at(&mut self, tile: (i64, i64), ctx: Ctx) -> Option<(bool, Vec<Event>)> {
+        let slot = self
+            .monsters
+            .iter()
+            .position(|m| m.is_some_and(|m| m.alive() && m.covers(tile.0, tile.1)))?;
+        let mut ev = Vec::new();
+        let killed = self.hit_monster(slot, ctx, &mut ev);
+        Some((killed, ev))
+    }
+
+    /// Brown Scroll (`$40D8` for every monster): all monsters die,
+    /// scoring as usual.
+    pub fn kill_all(&mut self, ctx: Ctx) -> Vec<Event> {
+        let mut ev = Vec::new();
+        for slot in 0..MAX_MONSTERS {
+            if self.monsters[slot].is_some_and(|m| m.alive()) {
+                if let Some(m) = &mut self.monsters[slot] {
+                    m.hp = 1;
+                }
+                self.hit_monster(slot, ctx, &mut ev);
+            }
+        }
+        ev
+    }
+
     /// `$4076`: one hit point off monster `slot`; returns whether it died.
     fn hit_monster(&mut self, slot: usize, ctx: Ctx, ev: &mut Vec<Event>) -> bool {
         let Some(m) = &mut self.monsters[slot] else {
@@ -836,6 +895,7 @@ impl Combat {
         }
         // `$40D8`: score, remains (a slime just vanishes), maybe a drop.
         let ty = m.ty;
+        let (mx, my) = (m.x, m.y);
         if ty == SLIME {
             self.monsters[slot] = None;
         } else {
@@ -847,7 +907,7 @@ impl Combat {
         let r = self.rng.next() as i16;
         if r > 10000 && ty != 4 && ty != 20 && ctx.outdoors {
             self.rng.next();
-            ev.push(Event::Message("Something was dropped.".into()));
+            ev.push(Event::Dropped(mx, my));
         }
         true
     }

@@ -26,8 +26,7 @@ pub enum Place {
     Overworld,
     /// In a building or town.
     Town,
-    /// Dungeons and caves (not reachable yet in the remake).
-    #[allow(dead_code)]
+    /// The dungeons and the tower top.
     Dungeon,
 }
 

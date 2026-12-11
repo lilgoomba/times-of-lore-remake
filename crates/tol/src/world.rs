@@ -134,6 +134,10 @@ pub struct Overworld {
     /// The 32x32 sprite cells of `ALLDATA.CRN` (monsters, NPCs, the
     /// candle, the hit star...), numbered as the game's sprite numbers.
     pub cells: Vec<Sprite>,
+    /// Items, people, conversations and areas from `AM-GAME`.
+    pub objects: tol_amiga::objects::Objects,
+    /// The 8x8 item icons (`None` = transparent).
+    pub icons: Vec<[Option<[u8; 3]>; 64]>,
 }
 
 impl Overworld {
@@ -188,7 +192,20 @@ impl Overworld {
                 transparent: img.transparent.clone(),
             });
         }
+        let objects = tol_amiga::objects::Objects::from_program(&prog)?;
+        let icons = tol_amiga::objects::item_icons(&alldata)
+            .iter()
+            .map(|ic| {
+                let mut o = [None; 64];
+                for (d, s) in o.iter_mut().zip(ic.iter()) {
+                    *d = s.map(|c| pal[c as usize & 15]);
+                }
+                o
+            })
+            .collect();
         Ok(Overworld {
+            objects,
+            icons,
             tiles_a: rgb_tiles(&tiles.a),
             tiles_b: rgb_tiles(&tiles.b),
             attr_out: tile_attributes(&alldata)?,
@@ -269,7 +286,14 @@ impl Overworld {
 
     /// Attribute of the tile at (tx, ty); off the map counts as blocked.
     pub fn attr(&self, tx: i64, ty: i64, inside: Option<Inside>) -> u8 {
-        let table = if inside.is_some() {
+        self.attr_view(tx, ty, inside, false)
+    }
+
+    /// [`Overworld::attr`] in a dungeon too: the dungeons are parts of
+    /// the outdoor map shown with the second tile bank (`$95B6`), so they
+    /// use the interior attributes.
+    pub fn attr_view(&self, tx: i64, ty: i64, inside: Option<Inside>, dungeon: bool) -> u8 {
+        let table = if inside.is_some() || dungeon {
             &self.attr_in
         } else {
             &self.attr_out
@@ -304,7 +328,15 @@ impl Overworld {
 
     /// Draws the world so that world pixel (cam_x, cam_y) is at the
     /// top-left corner of `f`.
-    pub fn render(&self, cam_x: i64, cam_y: i64, inside: Option<Inside>, f: &mut Frame) {
+    /// With `dungeon`, the outdoor map is shown with the dungeon tile bank.
+    pub fn render_view(
+        &self,
+        cam_x: i64,
+        cam_y: i64,
+        inside: Option<Inside>,
+        dungeon: bool,
+        f: &mut Frame,
+    ) {
         f.px.fill(0);
         let tx0 = cam_x.div_euclid(8);
         let ty0 = cam_y.div_euclid(8);
@@ -313,7 +345,29 @@ impl Overworld {
         for row in 0..=(f.h as i64 / 8 + 1) {
             for col in 0..=(f.w as i64 / 8 + 1) {
                 if let Some(t) = self.tile(tx0 + col, ty0 + row, inside) {
-                    self.draw_tile(f, t, col * 8 - ox, row * 8 - oy, inside.is_some());
+                    self.draw_tile(
+                        f,
+                        t,
+                        col * 8 - ox,
+                        row * 8 - oy,
+                        inside.is_some() || dungeon,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Draws an 8x8 item icon with its top-left at (x, y).
+    pub fn draw_icon(&self, f: &mut Frame, icon: usize, x: i64, y: i64) {
+        let Some(ic) = self.icons.get(icon) else {
+            return;
+        };
+        for (i, c) in ic.iter().enumerate() {
+            let (xx, yy) = (x + (i % 8) as i64, y + (i / 8) as i64);
+            if let Some(c) = c {
+                if xx >= 0 && yy >= 0 && (xx as usize) < f.w && (yy as usize) < f.h {
+                    let d = (yy as usize * f.w + xx as usize) * 3;
+                    f.px[d..d + 3].copy_from_slice(c);
                 }
             }
         }

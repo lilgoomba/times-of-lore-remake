@@ -1,0 +1,813 @@
+//! Items, people and dungeons in play: the command icons (take, drop,
+//! use, give, talk, examine, inventory), conversations and shops, the
+//! innkeepers, the thrown dagger and axe, and the teleports between the
+//! outdoor map, buildings and the dungeons. See docs/items.md and
+//! docs/npcs.md for the decoded rules.
+
+use crate::game::{self, Facing, Player};
+use crate::items::{self, base_type, Effect, Flight, Taken, ThrowRules};
+use crate::menu::{Action, Item, Page, Pick, Say};
+use crate::npcs::{Deed, INNKEEPER};
+use crate::world::{Frame, Inside};
+use crate::{combat, Game, WorldTerrain};
+use tol_amiga::maps::Attr;
+use tol_amiga::objects::AreaKind;
+
+/// Lodging and provisions cost (`$AC6A`, `$AC42`).
+pub const LODGING_GOLD: u16 = 10;
+/// Dungeon areas on the outdoor map (`$111F2` = 2 or 3).
+pub const DUNGEONS: [u8; 2] = [2, 3];
+/// The tower-top area (`$111F4`).
+pub const TOWER_TOP: u8 = 9;
+/// Object slots of the Lyche and the Grey Abbot, whose presence drains
+/// health (`$B3CC`).
+pub const DRAINERS: [usize; 2] = [0x34, 0x36];
+/// Walk-over pickup reach (QoL item 10), pixels from the body centre.
+const WALK_OVER: i64 = 10;
+/// How long a line of dialogue stays, per character (ticks), and at least.
+const DIALOGUE_TICKS_PER_CHAR: u32 = 4;
+const DIALOGUE_MIN_TICKS: u32 = 200;
+/// Brown Potion dash length in tiles (`$9E9A`).
+const DASH_TILES: i64 = 125;
+
+impl Game {
+    /// The current view as the game's (building slot or -1, floor).
+    pub(crate) fn view_key(&self) -> (i16, i16) {
+        match self.state.inside {
+            Some(ins) => (
+                self.world.placements.list[ins.placement].slot as i16,
+                (ins.layer ^ 3) as i16,
+            ),
+            None => (-1, 3),
+        }
+    }
+
+    pub(crate) fn item_name(&self, ty: u8) -> String {
+        self.world
+            .objects
+            .item_names
+            .get(base_type(ty) as usize)
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("item {ty}"))
+    }
+
+    /// A conversation line, shown in the dialogue box.
+    pub(crate) fn speak(&mut self, who: &str, text: &str) {
+        let t = format!("{who}: {text}");
+        let ticks = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
+        self.state.dialogue = Some((t, ticks));
+    }
+
+    fn rand(&mut self) -> u16 {
+        self.combat.rng.next()
+    }
+
+    fn reachable_items(&self) -> Vec<usize> {
+        let (b, f) = self.view_key();
+        self.items.reachable(self.player.x, self.player.y, b, f)
+    }
+
+    fn people_near(&self) -> Vec<usize> {
+        let (b, f) = self.view_key();
+        self.people
+            .near(self.player.tile(), b, f)
+            .into_iter()
+            .map(|i| self.people.list[i].slot)
+            .collect()
+    }
+
+    /// The entries of a pick list.
+    pub(crate) fn pick_items(&self, pick: Pick) -> (String, Vec<Item>) {
+        let item = |s: usize| {
+            let ty = self.items.slots[s].ty;
+            Item::new(self.item_name(ty), Action::Pick(pick, s))
+        };
+        let person = |slot: usize| Item::new(self.people.name(slot), Action::Pick(pick, slot));
+        let (title, mut v): (&str, Vec<Item>) = match pick {
+            Pick::Take => (
+                "Take what?",
+                self.reachable_items().into_iter().map(item).collect(),
+            ),
+            Pick::Drop => (
+                "Drop what?",
+                self.items.pack.iter().map(|&s| item(s)).collect(),
+            ),
+            Pick::Use => (
+                "Use what?",
+                self.items.pack.iter().map(|&s| item(s)).collect(),
+            ),
+            Pick::Give => (
+                "Give what?",
+                self.items.pack.iter().map(|&s| item(s)).collect(),
+            ),
+            Pick::GiveTo(_) | Pick::Talk => (
+                if pick == Pick::Talk {
+                    "Who do you want to speak to?"
+                } else {
+                    "Give it to whom?"
+                },
+                self.people_near().into_iter().map(person).collect(),
+            ),
+        };
+        v.push(Item::new("Never mind", Action::Close));
+        (title.into(), v)
+    }
+
+    /// The conversation menu for person `slot`.
+    pub(crate) fn talk_items(&self, slot: usize) -> (String, Vec<Item>) {
+        let say = |l: &str, s: Say| Item::new(l, Action::Say(slot, s));
+        let mut v = vec![say("Start chitchat", Say::Chitchat)];
+        if self.people.question(slot).is_some() {
+            v.push(say("Ask question", Say::Question));
+        }
+        if !self.people.topics(slot).is_empty() {
+            v.push(say("Ask about...", Say::Topics));
+        }
+        if let Some(o) = self.people.offer(slot) {
+            v.push(say(&format!("Buy {}", o.label), Say::Buy).value(format!("{} gold", o.price)));
+        }
+        if self.is_innkeeper(slot) {
+            v.push(
+                say("Ask for lodging", Say::Lodge)
+                    .value(format!("{LODGING_GOLD} gold"))
+                    .help("rest, heal and save the game at the inn"),
+            );
+            v.push(say("Buy provisions", Say::Provisions).value(format!("{LODGING_GOLD} gold")));
+        }
+        v.push(Item::new("Goodbye", Action::Close));
+        (self.people.name(slot), v)
+    }
+
+    pub(crate) fn topic_items(&self, slot: usize) -> (String, Vec<Item>) {
+        let mut v: Vec<Item> = self
+            .people
+            .topics(slot)
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| Item::new(k, Action::Say(slot, Say::Ask(i))))
+            .collect();
+        v.push(Item::new("Never mind", Action::Close));
+        ("Ask about".into(), v)
+    }
+
+    pub(crate) fn reply_items(&self, slot: usize) -> (String, Vec<Item>) {
+        (
+            "Reply".into(),
+            vec![
+                Item::new("Yes", Action::Say(slot, Say::Yes)),
+                Item::new("No", Action::Say(slot, Say::No)),
+            ],
+        )
+    }
+
+    fn is_innkeeper(&self, slot: usize) -> bool {
+        self.people
+            .by_slot(slot)
+            .is_some_and(|i| self.people.list[i].kind == INNKEEPER)
+    }
+
+    /// A command icon.
+    pub(crate) fn command(&mut self, c: &str) {
+        self.menu.close();
+        match c {
+            "talk" => match self.people_near().as_slice() {
+                [] if self.in_inn() => self.open_menu(Page::Inn),
+                [] => self.state.say("There is no one close enough to talk to."),
+                [one] => {
+                    let one = *one;
+                    self.start_talk(one)
+                }
+                _ => self.open_menu(Page::Pick(Pick::Talk)),
+            },
+            "examine" => self.examine(),
+            "inventory" => self.inventory(),
+            "take" => match self.reachable_items().as_slice() {
+                [] => self.state.say("There is nothing here to take."),
+                [one] => {
+                    let one = *one;
+                    self.take(one)
+                }
+                _ => self.open_menu(Page::Pick(Pick::Take)),
+            },
+            "drop" | "use" | "give" if self.items.pack.is_empty() => {
+                self.state.say("You are not carrying anything.")
+            }
+            "drop" => self.open_menu(Page::Pick(Pick::Drop)),
+            "use" => self.open_menu(Page::Pick(Pick::Use)),
+            "give" => self.open_menu(Page::Pick(Pick::Give)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn do_pick(&mut self, pick: Pick, n: usize) {
+        self.menu.close();
+        match pick {
+            Pick::Take => self.take(n),
+            Pick::Drop => {
+                let (tx, ty) = self.player.tile();
+                let (b, f) = self.view_key();
+                let name = self.item_name(self.items.slots[n].ty);
+                self.items.drop_at(n, tx - 1, ty - 1, b, f);
+                self.state.say(format!("You drop the {name}."));
+            }
+            Pick::Use => self.use_slot(n),
+            Pick::Give => match self.people_near().as_slice() {
+                [] => self.state.say("There is no one here to give it to."),
+                [one] => {
+                    let one = *one;
+                    self.give(n, one)
+                }
+                _ => self.open_menu(Page::Pick(Pick::GiveTo(n))),
+            },
+            Pick::GiveTo(item) => self.give(item, n),
+            Pick::Talk => self.start_talk(n),
+        }
+    }
+
+    fn examine(&mut self) {
+        let items: Vec<String> = self
+            .reachable_items()
+            .iter()
+            .map(|&s| self.item_name(self.items.slots[s].ty))
+            .collect();
+        let people: Vec<String> = self
+            .people_near()
+            .iter()
+            .map(|&s| self.people.name(s))
+            .collect();
+        let mut parts = Vec::new();
+        if !items.is_empty() {
+            parts.push(format!("on the ground: {}", items.join(", ")));
+        }
+        if !people.is_empty() {
+            parts.push(format!("nearby: {}", people.join(", ")));
+        }
+        let m = if parts.is_empty() {
+            format!("You look around {}. Nothing of note.", self.place_name())
+        } else {
+            format!("You see {}.", parts.join("; "))
+        };
+        self.state.say(m);
+    }
+
+    fn inventory(&mut self) {
+        let names: Vec<String> = self
+            .items
+            .held()
+            .iter()
+            .map(|&t| self.item_name(t))
+            .collect();
+        let mut m = format!("Gold {}, food {}. ", self.items.gold, self.items.food);
+        if names.is_empty() {
+            m += "Your pack is empty.";
+        } else {
+            m += &names.join(", ");
+            if self.items.boots {
+                m += " (boots on)";
+            }
+        }
+        self.state.say(m);
+    }
+
+    fn take(&mut self, slot: usize) {
+        let r = self.rand();
+        let ty = self.items.slots[slot].ty;
+        let name = self.item_name(ty);
+        match self.items.take(slot, r) {
+            Taken::TooMuch => self.state.say("You have too much already!"),
+            Taken::Gold(g) => self.state.say(format!("You find {g} gold coins.")),
+            Taken::Food => self.state.say("You add the food to your rations."),
+            Taken::Item(_) => self.state.say(format!("You pick up the {name}.")),
+        }
+    }
+
+    fn give(&mut self, item: usize, to: usize) {
+        let name = self.item_name(self.items.slots[item].ty);
+        let who = self.people.name(to);
+        self.items.give(item, to);
+        self.state.say(format!("You give the {name} to the {who}."));
+    }
+
+    fn use_slot(&mut self, slot: usize) {
+        let r = self.rand();
+        let name = self.item_name(self.items.slots[slot].ty);
+        match self.items.use_item(slot, r) {
+            Effect::HealTo(h) => {
+                self.combat.set_health(h);
+                self.state
+                    .say(format!("You drink the {name}. You feel fully restored."));
+            }
+            Effect::Heal(h) => {
+                let n = (self.combat.health() + h).min(combat::MAX_HEALTH);
+                self.combat.set_health(n);
+                self.state
+                    .say(format!("You drink the {name}. You feel better."));
+            }
+            Effect::Dash => self.dash(),
+            Effect::Travel => {
+                self.scroll_travel = true;
+                self.open_menu(Page::Travel);
+            }
+            Effect::KillAll => {
+                let ctx = self.combat_ctx(false);
+                let ev = self.combat.kill_all(ctx);
+                self.combat_events(ev);
+                self.state
+                    .say(format!("You read the {name}. Your foes are struck down!"));
+            }
+            Effect::Freeze(t) => {
+                self.combat.frozen = t;
+                self.state
+                    .say(format!("You read the {name}. Your foes stand frozen."));
+            }
+            Effect::Calm(t) => {
+                self.combat.calm = t;
+                self.state.say(format!(
+                    "You put on the {name}. Your foes lose interest in you."
+                ));
+            }
+            Effect::BootsOn => self
+                .state
+                .say("You put on the boots. You feel light on your feet."),
+            Effect::Banish(target) => {
+                let (b, f) = self.view_key();
+                let hit = self.people.list.iter().position(|p| {
+                    p.slot == target && p.here(b, f) && {
+                        let (cx, cy) = p.centre();
+                        let (px, py) = self.player.tile();
+                        (cx - px).abs() <= 12 && (cy - py).abs() <= 8
+                    }
+                });
+                match hit {
+                    Some(i) => {
+                        self.people.list[i].gone = true;
+                        self.items.remove(slot);
+                        let who = self.people.name(target);
+                        self.state.say(format!("The {who} is destroyed!"));
+                    }
+                    None => self.state.say("Nothing happens."),
+                }
+            }
+            Effect::Chime => {
+                self.state.chime = true;
+                self.state.say("The chime rings out clearly.");
+            }
+            Effect::Nothing => self.state.say(format!("You can't use the {name} here.")),
+        }
+    }
+
+    /// Brown Potion: rush ahead until something blocks the way.
+    fn dash(&mut self) {
+        let (dx, dy) = facing_delta(self.player.facing);
+        let mut moved = 0;
+        for _ in 0..DASH_TILES {
+            let (tx, ty) = self.player.tile();
+            let t = WorldTerrain {
+                world: &self.world,
+                state: &mut self.state.clone(),
+                bodies: Vec::new(),
+            };
+            if !Player::fits(tx + dx, ty + dy, &t) {
+                break;
+            }
+            self.player.x += dx * game::TILE_PX;
+            self.player.y += dy * game::TILE_PX;
+            moved += 1;
+        }
+        self.state.say(if moved > 0 {
+            "You drink the potion and race ahead!"
+        } else {
+            "You drink the potion, but something blocks your way."
+        });
+    }
+
+    fn start_talk(&mut self, slot: usize) {
+        if let Some((text, deed)) = self.people.greet(slot) {
+            let who = self.people.name(slot);
+            self.speak(&who, &text);
+            self.deed(deed);
+        } else {
+            let who = self.people.name(slot);
+            self.speak(&who, "...");
+        }
+        self.open_menu(Page::Talk(slot));
+    }
+
+    pub(crate) fn do_say(&mut self, slot: usize, s: Say) {
+        let who = self.people.name(slot);
+        match s {
+            Say::Chitchat => {
+                if let Some((t, d)) = self.people.greet(slot) {
+                    self.speak(&who, &t);
+                    self.deed(d);
+                }
+            }
+            Say::Question => {
+                if let Some(q) = self.people.question(slot) {
+                    self.speak(&who, &q);
+                    self.open_menu(Page::Reply(slot));
+                    return;
+                }
+            }
+            Say::Topics => {
+                self.open_menu(Page::Topics(slot));
+                return;
+            }
+            Say::Ask(i) => {
+                let k = self.people.topics(slot).get(i).cloned();
+                if let Some((t, d)) = k.and_then(|k| self.people.ask(slot, &k)) {
+                    self.speak(&who, &t);
+                    self.deed(d);
+                }
+                self.menu.close();
+            }
+            Say::Yes | Say::No => {
+                if let Some((t, d)) = self.people.answer(slot, s == Say::Yes) {
+                    self.speak(&who, &t);
+                    self.deed(d);
+                }
+                self.menu.close();
+            }
+            Say::Buy => {
+                if let Some(o) = self.people.offer(slot) {
+                    if self.items.gold < o.price {
+                        self.speak(&who, &o.text);
+                        self.state.say(format!("You need {} gold coins.", o.price));
+                    } else if self.items.has(o.item) {
+                        self.state.say("You have one already.");
+                    } else if self.items.receive(o.item) {
+                        self.items.gold -= o.price;
+                        let name = self.item_name(o.item);
+                        self.state
+                            .say(format!("You pay {} gold coins for the {name}.", o.price));
+                    } else {
+                        self.state.say("You have too much already!");
+                    }
+                }
+            }
+            Say::Lodge => {
+                self.menu.close();
+                self.lodge();
+                return;
+            }
+            Say::Provisions => {
+                if self.items.gold < LODGING_GOLD {
+                    self.state.say("You don't have enough gold.");
+                } else {
+                    self.items.gold -= LODGING_GOLD;
+                    self.items.food += 1;
+                    self.state
+                        .say(format!("You buy provisions for {LODGING_GOLD} gold coins."));
+                }
+            }
+        }
+        self.refresh_menu();
+    }
+
+    fn deed(&mut self, d: Deed) {
+        match d {
+            Deed::GiveItem(ty) => {
+                if self.items.receive(ty) {
+                    let n = self.item_name(ty);
+                    self.state.say(format!("You receive the {n}."));
+                }
+            }
+            Deed::Quest => {
+                self.people.flags.insert("quest".into());
+            }
+            Deed::Unlock | Deed::None | Deed::Plot(_) => {}
+        }
+    }
+
+    /// Whether an innkeeper is in reach (the inn's lodging needs one).
+    pub(crate) fn innkeeper_near(&self) -> Option<usize> {
+        self.people_near()
+            .into_iter()
+            .find(|&s| self.is_innkeeper(s))
+    }
+
+    /// Lodging (`$AC6A`): pay, sleep, heal, save. Returns false if the
+    /// player could not pay.
+    pub(crate) fn pay_lodging(&mut self) -> bool {
+        if self.items.gold < LODGING_GOLD {
+            self.state.say("You don't have enough gold for a room.");
+            return false;
+        }
+        self.items.gold -= LODGING_GOLD;
+        if self.items.sleep(self.settings.boots_stay_on) {
+            self.state.say("Your boots come off for the night.");
+        }
+        true
+    }
+
+    /// A scripted command (`--do`): talk, take, examine, inventory,
+    /// use:TYPE, drop:TYPE, say:N (choose menu entry N), attack, wait:N.
+    pub(crate) fn run_action(&mut self, a: &str) {
+        let (cmd, arg) = a.split_once(':').unwrap_or((a, ""));
+        let n: usize = arg.parse().unwrap_or(0);
+        let slot_of = |g: &Game, ty: usize| {
+            g.items
+                .pack
+                .iter()
+                .copied()
+                .find(|&s| base_type(g.items.slots[s].ty) as usize == ty)
+        };
+        match cmd {
+            "talk" | "take" | "examine" | "inventory" => self.command(cmd),
+            "use" | "drop" => {
+                if let Some(s) = slot_of(self, n) {
+                    let pick = if cmd == "use" { Pick::Use } else { Pick::Drop };
+                    self.do_pick(pick, s);
+                }
+            }
+            "say" => {
+                if let Some(top) = self.menu.stack.last_mut() {
+                    top.sel = n.min(top.items.len().saturating_sub(1));
+                }
+                self.menu_nav(crate::menu::Nav::Confirm);
+            }
+            "attack" => {
+                self.attack = 0;
+                self.attack();
+            }
+            "wait" => {
+                for _ in 0..n {
+                    self.tick(crate::game::Input::default());
+                }
+            }
+            _ => eprintln!("tol: unknown --do command {a:?}"),
+        }
+    }
+
+    /// Per-tick updates of items, people and areas.
+    pub(crate) fn tick_objects(&mut self) {
+        self.state.held = self.items.held();
+        let (b, f) = self.view_key();
+        // People wander.
+        let tick = self.play_ticks;
+        let mut rng = self.combat.rng;
+        {
+            let world = &self.world;
+            let state = &self.state;
+            let player = self.player.tile();
+            let open = |_p: &crate::npcs::Person, x: i64, y: i64| {
+                let inside = state.inside;
+                (0..3).all(|dy| {
+                    (0..3).all(|dx| {
+                        Attr::from_value(world.attr_view(
+                            x + dx,
+                            y + dy,
+                            inside,
+                            state.dungeon.is_some(),
+                        )) == Attr::Open
+                    })
+                }) && ((x + 1 - player.0).abs() > 2 || (y + 1 - player.1).abs() > 2)
+            };
+            self.people.update(tick, &mut || rng.next(), open);
+        }
+        self.combat.rng = rng;
+        // Walk-over pickup (QoL item 10).
+        if self.settings.quick_pickup && self.combat.dead.is_none() {
+            let over: Vec<usize> = self
+                .items
+                .reachable(self.player.x, self.player.y, b, f)
+                .into_iter()
+                .filter(|&s| {
+                    let it = self.items.slots[s];
+                    (it.x as i64 * 8 + 4 - self.player.x).abs() <= WALK_OVER
+                        && (it.y as i64 * 8 + 4 - self.player.y).abs() <= WALK_OVER
+                })
+                .collect();
+            if let Some(&s) = over.first() {
+                if self.items.pack.len() < items::PACK_SIZE
+                    || matches!(self.items.slots[s].ty, items::GOLD | items::FOOD)
+                {
+                    self.take(s);
+                }
+            }
+        }
+        // The thrown weapon: one tile every other tick.
+        if self.items.thrown.is_some() && self.play_ticks % 2 == 0 {
+            let rules = ThrowRules {
+                dagger_returns: self.settings.dagger_returns,
+                axe_never_sticks: self.settings.axe_never_sticks,
+            };
+            let ctx = self.combat_ctx(false);
+            let mut events = Vec::new();
+            let combat = &mut self.combat;
+            let world = &self.world;
+            let inside = self.state.inside;
+            let dungeon = self.state.dungeon.is_some();
+            let flight = self.items.step_thrown(
+                rules,
+                self.player.tile(),
+                b,
+                f,
+                |x, y| Attr::from_value(world.attr_view(x, y, inside, dungeon)) == Attr::Blocked,
+                |x, y| match combat.hit_at((x, y), ctx) {
+                    Some((_, ev)) => {
+                        events.extend(ev);
+                        true
+                    }
+                    None => false,
+                },
+            );
+            self.combat_events(events);
+            match flight {
+                Flight::Stuck => self.state.say("The axe sticks fast in the tree."),
+                Flight::Landed | Flight::Returned | Flight::Flying => {}
+            }
+        }
+        // The Lyche and the Grey Abbot drain 3 health every 4 frames from
+        // anyone within 4 tiles (`$B3D8`); NES QoL item 14 halves it.
+        if self.play_ticks % 4 == 0 && self.combat.dead.is_none() {
+            let near = self.people_near();
+            if near.iter().any(|&s| DRAINERS.contains(&s)) {
+                let ev = self.combat.hazard(3);
+                self.combat_events(ev);
+                if self.state.message.is_none() {
+                    self.state.say("A deathly chill drains your life!");
+                }
+            }
+        }
+        if let Some(n) = self.state.area.take() {
+            self.enter_area(n as usize);
+        }
+        if let Some((_, t)) = &mut self.state.dialogue {
+            *t = t.saturating_sub(1);
+            if *t == 0 {
+                self.state.dialogue = None;
+            }
+        }
+    }
+
+    /// A monster's drop.
+    pub(crate) fn monster_drop(&mut self, x: i64, y: i64) {
+        if self.state.inside.is_some() || self.state.dungeon.is_some() {
+            return;
+        }
+        let r = self.rand();
+        if self.items.drop_from_monster(x, y, r).is_some() {
+            self.state.say("Something was dropped.");
+        }
+    }
+
+    /// Attack with nothing in reach: throw the axe or dagger, or strike
+    /// a person in the way.
+    pub(crate) fn swing(&mut self) {
+        let (tx, ty) = self.player.tile();
+        let (dx, dy) = facing_delta(self.player.facing);
+        let (b, f) = self.view_key();
+        // A person right in front.
+        let target = (2..=3).find_map(|d| {
+            let (x, y) = (tx + dx * d, ty + dy * d);
+            self.people
+                .list
+                .iter()
+                .position(|p| p.here(b, f) && (x - p.x - 1).abs() <= 1 && (y - p.y - 1).abs() <= 1)
+        });
+        if let Some(i) = target {
+            let who = self.people.name(self.people.list[i].slot);
+            if self.settings.protect_townspeople {
+                self.state
+                    .say(format!("You hold back from striking the {who}."));
+            } else {
+                self.people.list[i].gone = true;
+                self.state.say(format!("You strike down the {who}!"));
+            }
+            return;
+        }
+        self.items.throw(tx, ty, dx, dy);
+    }
+
+    /// Area teleport (`$7C1E`): stairs and doors to dungeons, tunnels and
+    /// the tower top.
+    pub(crate) fn enter_area(&mut self, n: usize) {
+        let Some(a) = self.world.objects.areas.get(n).copied() else {
+            return;
+        };
+        let (tx, ty) = (a.view.0 as i64 + 11, a.view.1 as i64 + 6);
+        self.player.x = tx * game::TILE_PX + 4;
+        self.player.y = ty * game::TILE_PX + 4;
+        self.player.walk = 0;
+        self.state.dungeon = None;
+        match a.kind {
+            AreaKind::Outdoors => {
+                self.state.inside = None;
+                if DUNGEONS.contains(&(n as u8)) {
+                    self.state.dungeon = Some(n as u8);
+                }
+            }
+            AreaKind::Special => {
+                self.state.inside = None;
+                self.state.dungeon = Some(TOWER_TOP);
+            }
+            AreaKind::Building { slot, floor } => {
+                let placement = self
+                    .world
+                    .placements
+                    .list
+                    .iter()
+                    .position(|p| p.slot == slot);
+                self.state.inside = placement.map(|i| Inside {
+                    placement: i,
+                    layer: ((floor ^ 3) as usize).min(self.world.layers(i).saturating_sub(1)),
+                });
+            }
+        }
+        self.combat.clear_field();
+        self.items.thrown = None;
+    }
+
+    /// Items on the ground, the thrown weapon.
+    pub(crate) fn draw_items(&self, f: &mut Frame, cx: i64, cy: i64) {
+        let (b, fl) = self.view_key();
+        for s in &self.items.slots {
+            if s.visible_in(b, fl) {
+                self.world
+                    .draw_icon(f, s.ty as usize, s.x as i64 * 8 - cx, s.y as i64 * 8 - cy);
+            }
+        }
+        if let Some(t) = self.items.thrown {
+            let base = base_type(self.items.slots[t.slot].ty) as usize;
+            let frame = (self.play_ticks / 2 % 8) as usize;
+            self.world
+                .draw_icon(f, base + frame, t.x * 8 - cx, t.y * 8 - cy);
+        }
+    }
+
+    /// One person.
+    pub(crate) fn draw_person(&self, f: &mut Frame, i: usize, cx: i64, cy: i64) {
+        let p = self.people.list[i];
+        let (base, n) = self.people.cell(&p);
+        let cell = base + (p.frame as usize % n.max(1));
+        if let Some(s) = self.world.cells.get(cell) {
+            let mx = (p.x + 1) * game::TILE_PX + 4;
+            let bottom = (p.y + 3) * game::TILE_PX;
+            self.world.draw_sprite(
+                f,
+                s,
+                mx - cx - s.w as i64 / 2,
+                bottom - cy - s.bottom() as i64,
+                false,
+            );
+        }
+    }
+
+    /// The dialogue box: the last line said, wrapped.
+    pub(crate) fn draw_dialogue(&self, f: &mut Frame) {
+        let Some((t, _)) = &self.state.dialogue else {
+            return;
+        };
+        let cols = (f.w.saturating_sub(12) / 8).max(10);
+        let lines = wrap(t, cols);
+        let h = lines.len() * 9 + 6;
+        let y0 = f.h.saturating_sub(h + 14);
+        f.fill_rect(2, y0, f.w - 4, h, [20, 16, 40]);
+        f.fill_rect(2, y0, f.w - 4, 1, [200, 180, 120]);
+        f.fill_rect(2, y0 + h - 1, f.w - 4, 1, [200, 180, 120]);
+        for (k, l) in lines.iter().enumerate() {
+            f.text(6, y0 + 3 + k * 9, l, [240, 230, 200]);
+        }
+    }
+}
+
+pub(crate) fn facing_delta(f: Facing) -> (i64, i64) {
+    match f {
+        Facing::Up => (0, -1),
+        Facing::Down => (0, 1),
+        Facing::Left => (-1, 0),
+        Facing::Right => (1, 0),
+    }
+}
+
+/// Word-wraps `t` to lines of at most `cols` characters.
+pub fn wrap(t: &str, cols: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for w in t.split_whitespace() {
+        if !line.is_empty() && line.len() + 1 + w.len() > cols {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(w);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_words() {
+        assert_eq!(wrap("a bb ccc dddd", 6), vec!["a bb", "ccc", "dddd"]);
+        assert!(wrap("", 5).is_empty());
+    }
+}

@@ -7,7 +7,10 @@
 mod audio;
 mod combat;
 mod game;
+mod items;
 mod menu;
+mod npcs;
+mod play;
 mod qol;
 mod romfont;
 mod save;
@@ -48,6 +51,11 @@ OPTIONS:
     --autofight           With --screenshot: face and strike nearby monsters
     --score <n>           Start with this score (tests the spawn ramp)
     --health <n>          Start with this health (16-99)
+    --give <types>        Start carrying these item types (e.g. 6,22)
+    --area <n>            Start in teleport area n (2, 3: the dungeons)
+    --inside <slot,floor> Start inside this building (testing)
+    --do <list>           With --screenshot: run commands (talk, take, use:N,
+                          say:N, attack, wait:N) after walking
     --menu <page>         With --screenshot: open a menu (command, pause, save,
                           load, travel, settings, inn)
     --load <slot>         Start from a saved game (1-8, quick or inn)
@@ -118,6 +126,14 @@ struct Args {
     autofight: bool,
     score: Option<u32>,
     health: Option<i32>,
+    /// Item types to start with (testing, screenshots).
+    give: Vec<u8>,
+    /// Area to start in (testing, screenshots).
+    area: Option<u8>,
+    /// Building slot and floor to start in (testing, screenshots).
+    inside: Option<(usize, usize)>,
+    /// Commands to run before the screenshot.
+    actions: Vec<String>,
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -197,6 +213,28 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--autofight" => a.autofight = true,
             "--score" => a.score = Some(val()?.parse().map_err(|e| format!("--score: {e}"))?),
             "--health" => a.health = Some(val()?.parse().map_err(|e| format!("--health: {e}"))?),
+            "--give" => {
+                for t in val()?.split(',').filter(|t| !t.trim().is_empty()) {
+                    a.give
+                        .push(t.trim().parse().map_err(|e| format!("--give {t:?}: {e}"))?);
+                }
+            }
+            "--area" => {
+                a.area = Some(
+                    val()?
+                        .parse()
+                        .ok()
+                        .filter(|&n: &u8| n < 16)
+                        .ok_or("--area must be 0-15")?,
+                )
+            }
+            "--inside" => {
+                let (b, f) = pair(&val()?)?;
+                a.inside = Some((b.max(0) as usize, f.clamp(0, 3) as usize));
+            }
+            "--do" => a
+                .actions
+                .extend(val()?.split(',').map(|s| s.trim().to_string())),
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
             "--buildings" => a.buildings = true,
@@ -285,6 +323,17 @@ const MESSAGE_TICKS: u32 = 150;
 pub(crate) struct State {
     inside: Option<Inside>,
     message: Option<(String, u32)>,
+    /// The dungeon area (2, 3) or the tower top (9) the player is in:
+    /// outdoor map, second tile bank (`$111F2`, `$111F4`).
+    pub(crate) dungeon: Option<u8>,
+    /// Item types carried (keys for doors).
+    pub(crate) held: Vec<u8>,
+    /// An area teleport waiting to happen (doors, stairs).
+    pub(crate) area: Option<u8>,
+    /// The Chime has been rung (unbars the barred door).
+    pub(crate) chime: bool,
+    /// The dialogue box: text and ticks left.
+    pub(crate) dialogue: Option<(String, u32)>,
 }
 
 impl State {
@@ -312,7 +361,8 @@ impl Terrain for WorldTerrain<'_> {
         {
             return 1;
         }
-        self.world.attr(tx, ty, self.state.inside)
+        self.world
+            .attr_view(tx, ty, self.state.inside, self.state.dungeon.is_some())
     }
 
     fn trigger(&mut self, attr: Attr, tx: i64, ty: i64) -> bool {
@@ -321,14 +371,41 @@ impl Terrain for WorldTerrain<'_> {
             Attr::Door => {
                 // $7718: the door belongs to the placement that contains it.
                 let Some(i) = w.placement_at(tx, ty) else {
-                    self.state.say("This way is not open yet.");
+                    // A door outside any building is a dungeon entrance:
+                    // the eastern one is open, the western one needs the
+                    // White Key (`$7718`).
+                    if self.state.dungeon.is_some() {
+                        return false;
+                    }
+                    if tx >= 1024 {
+                        self.state.area = Some(3);
+                    } else if self.state.held.contains(&items::WHITE_KEY) {
+                        self.state.area = Some(2);
+                        self.state.say("You unlock the door with the White Key.");
+                    } else {
+                        self.state.say("The door is locked.");
+                        return false;
+                    }
+                    if self.state.area.is_some() {
+                        self.state.say("You descend into the depths.");
+                    }
                     return false;
                 };
                 let piece = w.placements.list[i].piece;
                 if let Some(item) = w.placements.lock_item[piece] {
-                    self.state
-                        .say(format!("The door is locked (needs item {item:#04x})."));
-                    return false;
+                    let open = if item == items::CHIME_LOCK {
+                        self.state.chime
+                    } else {
+                        self.state.held.contains(&item)
+                    };
+                    if !open {
+                        self.state.say(if item == items::CHIME_LOCK {
+                            "The door is barred."
+                        } else {
+                            "The door is locked."
+                        });
+                        return false;
+                    }
                 }
                 let layer = w.placements.entry_layer[piece] as usize;
                 if self.state.inside.map(|s| s.placement) != Some(i) {
@@ -341,10 +418,38 @@ impl Terrain for WorldTerrain<'_> {
                 true
             }
             Attr::StairsUp | Attr::StairsDown => {
+                let up = attr == Attr::StairsUp;
+                // `$796C` / `$7A2A`: stairs out of the dungeons and the
+                // tower top, the tower stairs and the secret tunnel.
+                match (self.state.dungeon, up) {
+                    (Some(d), true) if d != play::TOWER_TOP => {
+                        self.state.area = Some(if d == 2 { 4 } else { 5 });
+                        self.state.say("You climb back up into the daylight.");
+                        return false;
+                    }
+                    (Some(_), false) => {
+                        self.state.area = Some(8);
+                        return false;
+                    }
+                    _ => {}
+                }
                 let Some(ins) = self.state.inside else {
-                    // Outdoors these lead to other areas; not handled yet.
                     return true;
                 };
+                let slot = w.placements.list[ins.placement].slot;
+                let floor_now = ins.layer ^ 3;
+                if up && slot == 6 {
+                    self.state.area = Some(play::TOWER_TOP);
+                    self.state
+                        .say("Climbing the stairs, you feel strangely disoriented.");
+                    return false;
+                }
+                if !up && floor_now == 1 && (slot == 36 || slot == 18) {
+                    self.state.area = Some(if slot == 36 { 1 } else { 0 });
+                    self.state
+                        .say("You follow a narrow tunnel and climb a stairway.");
+                    return false;
+                }
                 // The game keeps floor = layer ^ 3 and adds or subtracts 1.
                 let floor = (ins.layer ^ 3) as i64 + if attr == Attr::StairsUp { 1 } else { -1 };
                 let layer = (floor ^ 3) as usize;
@@ -385,6 +490,12 @@ pub(crate) struct Game {
     attack: u32,
     /// Monsters, missiles, health and score (docs/combat.md).
     pub(crate) combat: combat::Combat,
+    /// Items in the world and carried (docs/items.md).
+    pub(crate) items: items::Items,
+    /// The placed people and the conversation state (docs/npcs.md).
+    pub(crate) people: npcs::People,
+    /// The travel menu was opened by the Green Scroll (any town).
+    pub(crate) scroll_travel: bool,
     autofight: bool,
     quit: bool,
 }
@@ -400,6 +511,7 @@ pub(crate) fn combat_rules(s: &Settings) -> combat::Rules {
         score_ramp: d.score_ramp,
         protect_townsfolk: s.protect_townspeople,
         fix_right_reach: s.difficulty == settings::Difficulty::Remastered,
+        trap_damage: d.trap_damage,
     }
 }
 
@@ -410,6 +522,7 @@ const RESTART_TICKS: u32 = 150;
 struct MonsterGround<'a> {
     world: &'a Overworld,
     inside: Option<Inside>,
+    dungeon: bool,
 }
 
 impl combat::Ground for MonsterGround<'_> {
@@ -418,7 +531,7 @@ impl combat::Ground for MonsterGround<'_> {
         if tx < 0 || ty < 0 || tx * game::TILE_PX >= w as i64 || ty * game::TILE_PX >= h as i64 {
             return false;
         }
-        Attr::from_value(self.world.attr(tx, ty, self.inside)) == Attr::Open
+        Attr::from_value(self.world.attr_view(tx, ty, self.inside, self.dungeon)) == Attr::Open
     }
 }
 
@@ -453,9 +566,16 @@ impl Game {
             play_ticks: 0,
             attack: 0,
             combat: combat::Combat::new(combat_rules(&settings_for_rules)),
+            items: items::Items::new(&[]),
+            people: npcs::People::default(),
+            scroll_travel: false,
             autofight: args.autofight,
             quit: false,
         };
+        g.reset_objects();
+        for &ty in &args.give {
+            g.items.receive(ty);
+        }
         if let Some(sc) = args.score {
             g.combat.score = sc.min(9999);
         }
@@ -466,13 +586,37 @@ impl Game {
         if let Some(slot) = args.load {
             g.load_from(slot);
         }
+        if let Some(n) = args.area {
+            g.enter_area(n as usize);
+        }
+        if let Some((slot, floor)) = args.inside {
+            if let Some(i) = g.world.placements.list.iter().position(|p| p.slot == slot) {
+                g.state.inside = Some(Inside {
+                    placement: i,
+                    layer: (floor ^ 3).min(g.world.layers(i).saturating_sub(1)),
+                });
+            }
+        }
         g.update_visited();
         g
     }
 
+    /// Items and people as the game starts.
+    pub(crate) fn reset_objects(&mut self) {
+        let o = &self.world.objects;
+        self.items = items::Items::new(&o.items);
+        self.items.gold = o.start.gold;
+        self.items.food = o.start.food;
+        self.items.scroll_charges = o.start.scroll.min(255) as u8;
+        self.items.potion_charges = o.start.potion.min(255) as u8;
+        self.people = npcs::People::new(o);
+    }
+
     /// Where the player is, for the soundtrack.
     pub(crate) fn place(&self) -> audio::Place {
-        if self.state.inside.is_some() {
+        if self.state.dungeon.is_some() {
+            audio::Place::Dungeon
+        } else if self.state.inside.is_some() {
             audio::Place::Town
         } else {
             audio::Place::Overworld
@@ -489,13 +633,17 @@ impl Game {
 
     /// What the combat update needs to know about the player.
     fn combat_ctx(&self, still: bool) -> combat::Ctx {
-        let outdoors = self.state.inside.is_none();
+        let outdoors = self.state.inside.is_none() && self.state.dungeon.is_none();
+        // Monsters come outdoors and in the two dungeons (`$111F2` >= 0,
+        // spawn level 4); never in buildings or on the tower top.
+        let dungeon = self
+            .state
+            .dungeon
+            .is_some_and(|d| play::DUNGEONS.contains(&d));
         combat::Ctx {
             player: self.player.tile(),
             outdoors,
-            // Monsters come outdoors only for now: which interiors are
-            // the Amiga's dungeons ($111F2/$111F4) is not decoded yet.
-            spawns: outdoors && self.collision,
+            spawns: (outdoors || dungeon) && self.collision,
             still,
             character: self.character,
         }
@@ -513,14 +661,18 @@ impl Game {
         }
         self.attack = ATTACK_TICKS;
         let ctx = self.combat_ctx(false);
-        let (_, ev) = self.combat.attack(ctx, self.player.facing);
+        let (strike, ev) = self.combat.attack(ctx, self.player.facing);
         self.combat_events(ev);
+        if strike == combat::Strike::Swing {
+            self.swing();
+        }
     }
 
     fn combat_events(&mut self, ev: Vec<combat::Event>) {
         for e in ev {
             match e {
                 combat::Event::Message(m) => self.state.say(m),
+                combat::Event::Dropped(x, y) => self.monster_drop(x, y),
                 combat::Event::MonsterKilled(_) => {
                     let m = format!("Your score is {} points.", self.combat.score);
                     if self.state.message.is_none() {
@@ -627,6 +779,7 @@ impl Game {
                     &MonsterGround {
                         world: &self.world,
                         inside: self.state.inside,
+                        dungeon: self.state.dungeon.is_some(),
                     },
                 );
                 self.combat_events(ev);
@@ -645,6 +798,7 @@ impl Game {
         };
         self.attack = self.attack.saturating_sub(1);
         if self.collision {
+            let (b, f) = self.view_key();
             let bodies = self
                 .combat
                 .monsters
@@ -652,14 +806,28 @@ impl Game {
                 .flatten()
                 .filter(|m| m.dying.is_none())
                 .map(|m| (m.x, m.y))
+                .chain(
+                    self.people
+                        .list
+                        .iter()
+                        .filter(|p| p.here(b, f))
+                        .map(|p| p.centre()),
+                )
                 .collect();
             let mut t = WorldTerrain {
                 world: &self.world,
                 state: &mut self.state,
                 bodies,
             };
-            self.player
-                .step_assisted(input, &mut t, self.settings.corner_assist);
+            // Magic boots: the player routine runs twice a frame (`$5792`).
+            let steps = if self.items.boots { 2 } else { 1 };
+            for _ in 0..steps {
+                self.player
+                    .step_assisted(input, &mut t, self.settings.corner_assist);
+                if t.state.area.is_some() {
+                    break;
+                }
+            }
         } else {
             self.player.step(input, &mut Free);
         }
@@ -676,6 +844,7 @@ impl Game {
                 self.state.say("You leave.");
             }
         }
+        self.tick_objects();
         self.update_visited();
         let ctx = self.combat_ctx(input == Input::default());
         let ev = self.combat.tick(
@@ -683,6 +852,7 @@ impl Game {
             &MonsterGround {
                 world: &self.world,
                 inside: self.state.inside,
+                dungeon: self.state.dungeon.is_some(),
             },
         );
         self.combat_events(ev);
@@ -726,7 +896,9 @@ impl Game {
         let inside = self.state.inside;
         let (ww, wh) = self.world.size();
         let (cx, cy) = camera(p.x, p.y, ww as i64, wh as i64, f.w as i64, f.h as i64);
-        self.world.render(cx, cy, inside, f);
+        self.world
+            .render_view(cx, cy, inside, self.state.dungeon.is_some(), f);
+        self.draw_items(f, cx, cy);
         if self.show_collision {
             self.draw_collision(f, cx, cy);
         }
@@ -734,8 +906,15 @@ impl Game {
         enum Body {
             Player,
             Monster(combat::Monster),
+            Person(usize),
         }
         let mut bodies: Vec<(i64, Body)> = vec![(p.y, Body::Player)];
+        let (vb, vf) = self.view_key();
+        for (i, q) in self.people.list.iter().enumerate() {
+            if q.here(vb, vf) {
+                bodies.push(((q.y + 1) * game::TILE_PX + 4, Body::Person(i)));
+            }
+        }
         for m in self.combat.monsters.iter().flatten() {
             let (_, oy) = self.combat.draw_offset(m);
             bodies.push((m.y * game::TILE_PX + 4 + oy, Body::Monster(*m)));
@@ -744,6 +923,7 @@ impl Game {
         for (_, b) in bodies {
             match b {
                 Body::Player => self.draw_player(f, cx, cy),
+                Body::Person(i) => self.draw_person(f, i, cx, cy),
                 Body::Monster(m) => {
                     let (ox, oy) = self.combat.draw_offset(&m);
                     if let Some(s) = self.world.cells.get(m.cell()) {
@@ -813,6 +993,7 @@ impl Game {
                     pl.slot, pl.piece, ins.layer
                 )
             }
+            None if self.state.dungeon.is_some() => "dungeon".into(),
             None => match self.here() {
                 Some(t) => format!("outdoors, {}", t.name),
                 None => "outdoors".into(),
@@ -825,14 +1006,16 @@ impl Game {
         );
         f.text(2, 1, &hud, [255, 255, 255]);
         let status = format!(
-            "HP {:2}  SCORE {:04}",
+            "HP {:2} G{:3} {:04}",
             self.combat.health(),
+            self.items.gold,
             self.combat.score
         );
         let sx = f.w.saturating_sub(status.len() * 8 + 14);
         f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
         f.text(sx, 1, &status, [255, 220, 120]);
         draw_candle(f, f.w - 10, 11, self.combat.candle_burned());
+        self.draw_dialogue(f);
         if let Some((m, _)) = &self.state.message {
             let y = f.h - 10;
             f.fill_rect(0, y - 1, f.w, 10, [0, 0, 0]);
@@ -849,9 +1032,12 @@ impl Game {
                 if (wx + wy) % 4 != 0 {
                     continue;
                 }
-                let a = self
-                    .world
-                    .attr(wx.div_euclid(8), wy.div_euclid(8), self.state.inside);
+                let a = self.world.attr_view(
+                    wx.div_euclid(8),
+                    wy.div_euclid(8),
+                    self.state.inside,
+                    self.state.dungeon.is_some(),
+                );
                 let c = match Attr::from_value(a) {
                     Attr::Open => continue,
                     Attr::Blocked => [255, 0, 0],
@@ -1093,6 +1279,9 @@ fn main() -> ExitCode {
                 }
                 if let Some(t) = &args.travel {
                     g.travel_to(t);
+                }
+                for a in &args.actions {
+                    g.run_action(a);
                 }
                 match args.save_to {
                     Some(Slot::Inn) => g.lodge(),
@@ -1693,6 +1882,60 @@ mod tests {
         g.tick(Input { dx: 1, dy: 0 });
         assert_eq!((g.play_ticks, g.player.x), (t0 + 1, x0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn items_people_and_dungeons_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        assert!(g.items.gold > 0, "starting gold from AM-GAME");
+        // Every inn has its innkeeper.
+        let inns = g
+            .people
+            .list
+            .iter()
+            .filter(|p| p.kind == npcs::INNKEEPER)
+            .count();
+        assert_eq!(inns, 7);
+        // Take a dagger from the starting table and throw it.
+        let dagger = g
+            .items
+            .slots
+            .iter()
+            .position(|s| s.ty == items::DAGGER)
+            .unwrap();
+        g.items.take(dagger, 0);
+        assert!(g.items.has(items::DAGGER));
+        g.player.facing = Facing::Right;
+        g.swing();
+        assert!(g.items.thrown.is_some());
+        for _ in 0..60 {
+            g.tick(Input::default());
+        }
+        assert!(g.items.thrown.is_none());
+        assert!(g.items.has(items::DAGGER), "Remastered: the dagger returns");
+        // The dungeons: area 2 is on the outdoor map with monsters.
+        g.enter_area(2);
+        assert_eq!(g.state.dungeon, Some(2));
+        assert!(g.state.inside.is_none());
+        assert_eq!(g.place(), audio::Place::Dungeon);
+        assert!(g.combat_ctx(false).spawns && !g.combat_ctx(false).outdoors);
+        // Lodging takes 10 gold; boots stay on with Remastered rules.
+        g.items.boots = true;
+        let gold = g.items.gold;
+        assert!(g.pay_lodging());
+        assert_eq!(g.items.gold, gold - play::LODGING_GOLD);
+        assert!(g.items.boots);
+        g.settings.boots_stay_on = false;
+        assert!(g.pay_lodging());
+        assert!(!g.items.boots, "Classic: boots come off at the inn");
     }
 
     #[test]
