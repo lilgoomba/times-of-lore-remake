@@ -24,8 +24,9 @@ pub const DEATH_CELL: usize = 65;
 pub const DEATH_FRAME_TICKS: u32 = 8;
 /// Ticks of one game hour (`$11247` x `$11246` x 4 = 10 x 256 x 4).
 pub const HOUR_TICKS: u64 = 10 * 256 * 4;
-/// Hour at the start (not decoded; a guess).
-pub const START_HOUR: u64 = 4;
+/// Hour at the start: a new game runs the clock a quarter hour at a
+/// time from 0 until hour 6 (`$56EC`).
+pub const START_HOUR: u64 = 6;
 /// Monster type of townsfolk (spawn kind 12).
 pub const TOWNSFOLK: u8 = 9;
 const SLIME: u8 = 5;

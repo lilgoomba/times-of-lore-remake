@@ -396,7 +396,8 @@ is a tile), so about 67 pixels a second. On a change of direction
 the first pass only turns the sprite (`$6450`), and a reversal walks
 on for a few steps with the old facing (`$53A2`). There is **no
 acceleration**: full speed from the first step. A footstep sound
-plays every other step. The magic boots (`$1122E`) run the routine
+plays every other step (effect `$12`, `$6338`; see
+[sound.md](sound.md)). The magic boots (`$1122E`) run the routine
 twice a pass, so double speed, also with no ramp.
 
 **In `tol`:** the player moves 4/3 pixel per tick (milli-pixel

@@ -235,6 +235,14 @@ fn lore_from_am_game() {
     let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
     let o = Objects::from_program(&prog).unwrap();
     let l = Lore::from_program(&prog, o.text_base, o.item_names.len()).unwrap();
+    // A new game starts upstairs in the Eralan inn (building 0) at 6.
+    let st = l.start.expect("new game start");
+    assert_eq!(
+        (st.floor, st.building, st.way_in, st.exit_count),
+        (2, 0, 4, 2000)
+    );
+    assert_eq!(st.hour, 6);
+    assert_eq!(st.centre(), (589, 559));
     assert_eq!(l.rumours.len(), 8);
     assert!(
         l.rumours.iter().all(|r| r.len() > 20 && r.ends_with('.')),

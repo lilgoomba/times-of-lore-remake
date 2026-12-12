@@ -39,7 +39,8 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   attribute table (collision) and the font.
 - **`tol`**, the game: a main menu (Continue, New game with the choice
   of Knight, Valkyrie or Barbarian, Load game, Settings, Quit) over the
-  intro's own pictures, with the NES title song; walk the Amiga outdoor
+  intro's own pictures, with the NES title song; a new hero wakes
+  upstairs in the Eralan inn at 6 o'clock, as on the Amiga; walk the Amiga outdoor
   world with the Amiga player sprites at the Amiga's pace, smooth
   scrolling, a player-centred camera, keyboard or gamepad, integer
   scaling, collision by the Amiga's own rule, buildings with doors,
@@ -95,7 +96,7 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   sound driver on a built-in 6502 + APU. Optional: without the ROM there
   is no music. See [docs/nes-music.md](docs/nes-music.md).
 - **Sound effects**: the Amiga game's own samples (`g14a6`), played as
-  Paula plays them, for swings, hits, deaths, throws, pickups, doors,
+  Paula plays them, for footsteps, swings, hits, deaths, throws, pickups, doors,
   stairs, the menu and the victory; volume is `sfx_volume` in the
   settings menu. See [docs/sound.md](docs/sound.md).
 

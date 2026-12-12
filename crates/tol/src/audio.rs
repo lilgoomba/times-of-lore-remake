@@ -139,8 +139,14 @@ impl Jukebox {
 
 /// The effect numbers (the argument of the Amiga's `$10ECE`).
 pub mod sfx {
-    /// The swing of the weapon (`$6338`; `$16` inside, same sample).
-    pub const SWING: u8 = 0x12;
+    /// A footstep: every other 4-pixel step of the player (`$6338`,
+    /// `$6440`; `$16` past building 100, the same sample).
+    pub const FOOTSTEP: u8 = 0x12;
+    /// Pixels walked per footstep (every other 4-pixel step).
+    pub const FOOTSTEP_PX: i64 = 8;
+    /// The swing of the weapon: the Amiga plays nothing on a miss, so
+    /// `tol` uses the short whoosh (`7`, the same sample as `5`).
+    pub const SWING: u8 = 0x07;
     /// The player is hurt (`$366A`, `$4068`, `$407A`, `$49F6`), or strikes a person
     /// (`$428A`).
     pub const HIT: u8 = 0x13;
@@ -152,12 +158,13 @@ pub mod sfx {
     pub const DOOR: u8 = 0x0B;
     /// Out of a building (`$7AAC`).
     pub const LEAVE: u8 = 0x08;
-    /// A thrown weapon (`$66A4`).
-    pub const THROW: u8 = 0x05;
-    /// The menu cursor (`$6226`).
-    pub const MENU: u8 = 0x06;
-    /// A menu choice: the short whoosh (`$6ABE`, same sample as the throw).
-    pub const CONFIRM: u8 = 0x07;
+    /// A thrown weapon: the whoosh, as the swing.
+    pub const THROW: u8 = 0x07;
+    /// The icon bar's cursor moves (`$66A4`, `$675A`).
+    pub const MENU: u8 = 0x05;
+    /// The icon bar opens or closes (`$6226`, `$5B4E`): used for a menu
+    /// choice.
+    pub const CONFIRM: u8 = 0x06;
     /// Magic (`$9212`): used for the victory.
     pub const MAGIC: u8 = 0x0F;
 }

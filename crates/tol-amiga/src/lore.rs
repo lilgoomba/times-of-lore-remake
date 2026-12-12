@@ -56,6 +56,54 @@ pub struct Lore {
     /// The time-of-day messages and the hours they are announced at
     /// (3, 7 and 13).
     pub day: Vec<(u8, String)>,
+    /// Where a new game starts (`$5A34`); `None` if not found.
+    pub start: Option<Start>,
+}
+
+/// The new game's start (`$5A34`, `$5664`): upstairs in the Eralan inn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    /// The view's top-left tile (`$111FA`, `$111FC`).
+    pub view: (u16, u16),
+    /// The floor (`$11262`, 3 = outdoors).
+    pub floor: u16,
+    /// The building (placement slot, `$11264`).
+    pub building: u16,
+    /// The way in for the leaving count (`$111F8`: 0 up, 2 down, 4 left,
+    /// 6 right) and the count (`$111F6`).
+    pub way_in: u16,
+    pub exit_count: u16,
+    /// The clock runs a quarter hour at a time until this hour (`$56FE`).
+    pub hour: u8,
+}
+
+impl Start {
+    /// The player's centre tile (the view is 11 tiles left of and 6 above
+    /// the player, as with the inn's beds).
+    pub fn centre(&self) -> (i64, i64) {
+        (self.view.0 as i64 + 11, self.view.1 as i64 + 6)
+    }
+
+    fn find(code: &[u8]) -> Option<Start> {
+        // `move.w #F,FLOOR; clr.w BUILDING (or move.w #B); move.w
+        // #COUNT,EXIT; move.w #WAY,WAYIN; jsr; move.w #X,VIEWX; move.w
+        // #Y,VIEWY`.
+        let p = find(
+            code,
+            "33 fc ?? ?? ?? ?? ?? ?? 42 79 ?? ?? ?? ?? 33 fc ?? ?? ?? ?? ?? ?? 33 fc ?? ?? ?? ?? ?? ?? 4e b9 ?? ?? ?? ?? 33 fc ?? ?? ?? ?? ?? ?? 33 fc ?? ?? ?? ?? ?? ??",
+        )?;
+        let w = |o: usize| be16(code, p + o);
+        // The quarter-hour loop before it: `cmpi.b #H,HOUR; bne.b`.
+        let h = find(code, "4e b9 ?? ?? ?? ?? 0c 39 00 ?? ?? ?? ?? ?? 66 e4")?;
+        Some(Start {
+            floor: w(2)?,
+            building: 0,
+            exit_count: w(16)?,
+            way_in: w(24)?,
+            view: (w(38)?, w(46)?),
+            hour: *code.get(h + 9)?,
+        })
+    }
 }
 
 impl Lore {
@@ -171,6 +219,7 @@ impl Lore {
             l.day
                 .push((hour, text(long(y + o, "time of day")?, "time of day")?));
         }
+        l.start = Start::find(code);
         Ok(l)
     }
 

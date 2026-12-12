@@ -93,6 +93,9 @@ impl Game {
     }
 
     pub(crate) fn open_menu(&mut self, page: Page) {
+        if !self.menu.is_open() && !self.title {
+            self.sound(audio::sfx::CONFIRM);
+        }
         if self.ending.is_some() && matches!(page, Page::Pause | Page::Command) {
             self.ending_next();
             return;

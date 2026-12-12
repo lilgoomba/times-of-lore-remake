@@ -178,6 +178,18 @@ monster it reaches takes 1 hit point.
   - Further west the white key is needed. The door then goes to area 2.
   - See [dungeons.md](dungeons.md).
 
+## The start of a new game (`$5A34`) [code]
+
+After the hero is chosen (`$5664`): health 99, floor 3 then `$5A34`
+sets floor 2 (upstairs), building 0 (the Eralan inn), the leaving
+count 2000 with the way in "left" (`$111F8 = 4`), and the view
+(578, 553), so the player's centre tile is **(589, 559)**; the
+direction `$53A0` is 0 (up). The clock is cleared and run a quarter
+hour at a time, with the schedules, until hour 6 (`$56EC`).
+`tol_amiga::lore::Start` finds the code and reads these values;
+`Game::place_at_start` uses them for New game, a restart with no save
+and a start without `--pos`.
+
 ## Lodging (`$AC6A`) [code]
 
 - **Cost:** 10 gold. Buying provisions (`$AC42`) also costs 10 gold and

@@ -106,6 +106,50 @@ impl Game {
         self.play_ticks = 0;
         self.hunger = crate::HUNGER_START;
         self.state = crate::State::default();
+        self.place_at_start();
+        self.reset_objects();
+        self.people_catch_up();
+        self.update_visited();
+        self.title = false;
+        self.menu.close();
+        self.state.say(format!(
+            "{}: you wake upstairs in the Eralan inn.",
+            HEROES[self.character].0
+        ));
+    }
+
+    /// Puts the player where a new game starts (`$5A34`): upstairs in
+    /// the Eralan inn, facing up, with the leaving count of a night at
+    /// the inn. Without the start in `AM-GAME`, the old outdoor start.
+    pub(crate) fn place_at_start(&mut self) {
+        use crate::game::{Facing, Player, TILE_PX};
+        self.state.inside = None;
+        self.state.exit = None;
+        if let Some(st) = self.world.lore.start {
+            let (cx, cy) = st.centre();
+            self.player = Player::new(cx * TILE_PX + TILE_PX / 2, cy * TILE_PX + TILE_PX / 2);
+            self.player.facing = Facing::Up;
+            let slot = st.building as usize;
+            if let Some(i) = self
+                .world
+                .placements
+                .list
+                .iter()
+                .position(|p| p.slot == slot)
+            {
+                self.state.inside = Some(crate::world::Inside {
+                    placement: i,
+                    layer: (st.floor as usize ^ 3).min(self.world.layers(i).saturating_sub(1)),
+                });
+                let way = match st.way_in {
+                    0 => Some(Facing::Up),
+                    4 => Some(Facing::Left),
+                    _ => None,
+                };
+                self.state.exit = way.map(|f| (f, st.exit_count as i32 * 4));
+            }
+            return;
+        }
         let (x, y) = crate::DEFAULT_START;
         let (x, y) = crate::game::nearest_free(
             x,
@@ -119,15 +163,7 @@ impl Game {
             },
         )
         .unwrap_or((x, y));
-        self.player = crate::game::Player::new(x, y);
-        self.reset_objects();
-        self.update_visited();
-        self.title = false;
-        self.menu.close();
-        self.state.say(format!(
-            "{}: your adventure begins in Eralan.",
-            HEROES[self.character].0
-        ));
+        self.player = Player::new(x, y);
     }
 
     /// Where the main menu's first page goes, beside the picture.

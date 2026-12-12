@@ -46,21 +46,25 @@ channels, the same replace rule, the sample repeated for its frames
 
 | Event | Effect | Amiga caller |
 |---|---|---|
-| Weapon swing (every attack) | `$12` | `$6338`, `$6440` (`$16` at `$6328`, `$6432`: the same sample) |
+| Footstep (every other 4-pixel step, so every 8 pixels walked) | `$12` | `$6338`, `$6440` in the player's walk (`$53BE` bit 0 clear); `$16` (`$6328`, `$6432`) when the building number `$11264` is over 100: the same sample, period and length |
 | Player hurt | `$13` | `$366A`, `$4068`, `$407A`, `$49F6` |
 | Striking a person | `$13` | `$428A` |
 | Striking a monster (not fatal) | `$13` | none on the Amiga; `tol` adds it so every hit is heard |
 | Monster dies | `1` | `$413C`, `$43A2` |
 | Player falls | `1` | `$58A0` |
-| Thrown weapon | `5` | `$66A4`, `$675A` |
+| Weapon swing, thrown weapon | `7` | the Amiga plays nothing for a miss; `tol` uses the short whoosh (`7`, called at `$6ABE` from the object update, role not traced) |
 | Item taken (and gold, food) | `$1A` | `$A456` |
 | In through a door | `$0B` | `$7842` |
 | Out of a building | `8` | `$7AAC` |
 | Stairs, floors, area teleports | `$0B` | the Amiga's stairs effects (`$0C`, `$0D` at `$78CC`, `$7A10`, `$7A38`) are silent entries; `tol` uses the door |
-| Menu cursor (and setting changes) | `6` | `$6226`, `$5B4E` |
-| Menu choice | `7` | the short whoosh (same sample as `5`); a `tol` choice |
+| Menu cursor (and setting changes) | `5` | the icon bar's cursor (`$66A4`, `$675A`) |
+| Menu opens, menu choice | `6` | the icon bar opens and closes (`$6226`, `$5B4E`) |
 | Victory (the ending starts) | `$0F` | the magic effect (`$9212`); a `tol` choice |
 
-Not used by `tol`: `$19` (`$13F8`, role not known yet) and `4` (no caller found).
+Not used by `tol`: `$19` (`$13F8`: a person on tile `$2E` is put back
+in state 2; role not known yet) and `4` (no caller found).
 
 All 25 callers are `pea #n; jsr $10ECE` in the disk build of `AM-GAME`.
+An earlier version of this table took `$12` for the weapon swing; it
+is the footstep (the call sits in the walk routine, after the walking
+frame is set).

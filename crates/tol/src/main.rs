@@ -591,6 +591,8 @@ pub(crate) struct Game {
     pub(crate) hunger: i32,
     /// Sound effects to play (`audio::sfx`), taken by the main loop.
     pub(crate) sfx: Vec<u8>,
+    /// Pixels walked since the last footstep.
+    step_px: i64,
 }
 
 /// The combat rules for the current settings: Classic keeps the
@@ -683,6 +685,7 @@ impl Game {
             title: false,
             hunger: HUNGER_START,
             sfx: Vec::new(),
+            step_px: 0,
         };
         g.reset_objects();
         for &ty in &args.give {
@@ -700,6 +703,9 @@ impl Game {
         }
         if let Some(n) = args.area {
             g.enter_area(n as usize);
+        }
+        if args.pos.is_none() && args.inside.is_none() {
+            g.place_at_start();
         }
         if let Some((slot, floor)) = args.inside {
             if let Some(i) = g.world.placements.list.iter().position(|p| p.slot == slot) {
@@ -939,22 +945,8 @@ impl Game {
                 self.combat.clear_field();
             }
             None => {
-                let mut state = State::default();
-                let (x, y) = DEFAULT_START;
-                let (x, y) = nearest_free(
-                    x,
-                    y,
-                    256,
-                    &WorldTerrain {
-                        world: &self.world,
-                        state: &mut state,
-                        bodies: Vec::new(),
-                        plot: None,
-                    },
-                )
-                .unwrap_or((x, y));
-                self.player = Player::new(x, y);
-                self.state = state;
+                self.state = State::default();
+                self.place_at_start();
                 self.combat.score = 0;
                 self.hunger = HUNGER_START;
                 self.state.say("You wake again where your journey began.");
@@ -1125,6 +1117,17 @@ impl Game {
             self.player.step(input, &mut Free);
         }
         self.track_exit(before);
+        // Footsteps (a jump, as through a teleport, is no step).
+        let walked = (self.player.x - before.0).abs() + (self.player.y - before.1).abs();
+        let walked = if walked > 16 { 0 } else { walked };
+        self.step_px += walked;
+        if walked == 0 {
+            self.step_px = self.step_px.min(audio::sfx::FOOTSTEP_PX / 2);
+        }
+        if self.step_px >= audio::sfx::FOOTSTEP_PX {
+            self.step_px -= audio::sfx::FOOTSTEP_PX;
+            self.sound(audio::sfx::FOOTSTEP);
+        }
         // Once no tile of the body is in the building's area, the outdoor
         // view returns too (for doors entered going down or right, which
         // the game never counts).
@@ -2253,6 +2256,11 @@ mod tests {
     /// With the real game files: the water and fire tiles animate, the
     /// walk is the Amiga's 4 pixels a pass (with the ramp), and with
     /// Safe towns no monster appears in Eralan, even at night.
+    /// The clock at the start of game hour `h`.
+    fn clock_at(h: u64) -> u64 {
+        (h + 16 - combat::START_HOUR) % 16 * combat::HOUR_TICKS
+    }
+
     #[test]
     fn schedules_with_amiga_files() {
         let Some(path) = std::env::var_os("TOL_AMIGA") else {
@@ -2261,9 +2269,15 @@ mod tests {
         };
         let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
         let world = Overworld::load(&src).unwrap();
-        let mut g = Game::new(world, &Args::default(), Settings::default());
+        let args = Args {
+            pos: Some(DEFAULT_START),
+            ..Args::default()
+        };
+        let mut g = Game::new(world, &args, Settings::default());
         g.saves = None;
         g.settings_path = None;
+        g.combat.clock = clock_at(4);
+        g.reset_objects();
         let scheduled: Vec<usize> = (0..72)
             .filter(|&s| !g.people.schedules.scripts[s].is_empty())
             .collect();
@@ -2276,7 +2290,7 @@ mod tests {
         );
         assert_eq!(p.state, npcs::WANDERING, "hour 4: placed, then wandering");
         // Hour 5: off along the route.
-        g.combat.clock = combat::HOUR_TICKS;
+        g.combat.clock = clock_at(5);
         let start = g.people.list[i7];
         let mut walked = false;
         for _ in 0..4000 * game::UPDATE_TICKS {
@@ -2298,6 +2312,45 @@ mod tests {
             .filter(|&i| g.people.list[i].pc > 0)
             .count();
         assert!(moved >= 10, "{moved} schedules under way");
+    }
+
+    #[test]
+    fn new_game_starts_upstairs_in_the_inn_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        assert_eq!(g.player.tile(), (589, 559));
+        assert_eq!(g.player.facing, Facing::Up);
+        assert_eq!(g.combat.hour(), 6);
+        let ins = g.state.inside.expect("in the inn");
+        assert_eq!(g.world.placements.list[ins.placement].slot, 0);
+        let upstairs = ins.layer;
+        // Down the stairs, along the bar and out of the east door.
+        let walk = |g: &mut Game, dx: i32, dy: i32, n: usize| {
+            for _ in 0..n {
+                g.tick(Input { dx, dy });
+            }
+        };
+        walk(&mut g, -1, 0, 150);
+        walk(&mut g, 0, -1, 35);
+        walk(&mut g, 1, 0, 100);
+        let ins = g.state.inside.expect("still in the inn");
+        assert_ne!(ins.layer, upstairs, "downstairs");
+        walk(&mut g, 0, -1, 36);
+        walk(&mut g, 1, 0, 260);
+        assert!(
+            g.state.inside.is_none(),
+            "out in Eralan at {:?}",
+            g.player.tile()
+        );
     }
 
     #[test]
@@ -2326,8 +2379,19 @@ mod tests {
         g.sfx.clear();
         g.open_menu(menu::Page::Command);
         g.menu_nav(menu::Nav::Down);
-        assert_eq!(g.sfx, [audio::sfx::MENU]);
+        assert_eq!(g.sfx, [audio::sfx::CONFIRM, audio::sfx::MENU]);
         g.menu.close();
+        // Footsteps: one every 8 pixels walked.
+        g.sfx.clear();
+        g.attack = 0;
+        let x0 = g.player.x;
+        for _ in 0..30 {
+            g.tick(Input { dx: 0, dy: 1 });
+        }
+        let walked = (g.player.y - x0).abs().max((g.player.x - x0).abs());
+        let steps = g.sfx.iter().filter(|&&s| s == audio::sfx::FOOTSTEP).count() as i64;
+        eprintln!("walked {} steps {steps}", g.player.y);
+        assert!(steps >= 3, "{steps} footsteps ({walked})");
         // Out of the building.
         g.sfx.clear();
         g.attack = 0;
@@ -2395,7 +2459,14 @@ mod tests {
         };
         let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
         let world = Overworld::load(&src).unwrap();
-        let mut g = Game::new(world, &Args::default(), Settings::default());
+        let mut g = Game::new(
+            world,
+            &Args {
+                pos: Some(DEFAULT_START),
+                ..Args::default()
+            },
+            Settings::default(),
+        );
         g.saves = None;
         g.settings_path = None;
         let (tx, ty) = g.player.tile();
@@ -2437,7 +2508,7 @@ mod tests {
         let mut folk = 0;
         for i in 0..60_000 {
             if i == 30_000 {
-                g.combat.clock = combat::HOUR_TICKS * 12;
+                g.combat.clock = clock_at(0);
             }
             g.tick(Input::default());
             assert!(
@@ -2526,7 +2597,14 @@ mod tests {
         };
         let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
         let world = Overworld::load(&src).unwrap();
-        let mut g = Game::new(world, &Args::default(), Settings::default());
+        let mut g = Game::new(
+            world,
+            &Args {
+                pos: Some(DEFAULT_START),
+                ..Args::default()
+            },
+            Settings::default(),
+        );
         g.saves = None;
         g.settings_path = None;
         assert!(g.items.gold > 0, "starting gold from AM-GAME");

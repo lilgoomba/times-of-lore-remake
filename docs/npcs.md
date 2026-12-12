@@ -56,6 +56,18 @@ the schedule command 7 (`$20E4`), which in this build only ever sets
 a single frame; people animate while they fight or walk their
 schedule. `tol` does the same.
 
+The innkeeper (kind 1) has five cells (17-21, the same for every
+facing), so it was checked again for a special case: the drawing
+routine (`$2364`) only adds the frame `$115CC` to the base cell, with
+the dying (`$1177C`) and hit-flash (`$11734`) overrides; the only
+writers of the frame are the people's start (`$148E`, cleared), the
+schedule commands (`$1FA4`, `$2014`, `$2048`, cleared), the walk and
+fight handlers (`$3274`, `$350E` through `$3958`) and turning hostile
+(`$904E`). The start table (`$286A`, 9 words a person) gives every
+innkeeper state 2, no schedule moves them, and there is no tile
+animation behind the bars. **The Amiga never animates a standing
+innkeeper**; the five cells are only seen if one fights.
+
 ### Schedules [code]
 
 `$1E56` runs every 4 passes (`$16BA`, `counter & 3 == 0`) and calls
