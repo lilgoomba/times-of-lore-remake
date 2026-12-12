@@ -428,6 +428,74 @@ pointers by their code and reads the tables at run time.
 ST palettes (3 bits a gun, every nibble 0-7); they are expanded like
 the game palette (`c → 2c+1`), so `$777` is white, not grey.
 
+## Music (`M_TUNE1-3`) [code]
+
+The three `M_TUNE` files are ByteKiller-packed blobs, each holding one or
+more 15-instrument **Ultimate SoundTracker** modules followed by their
+samples. They are not loaded by `AM-GAME`: only the two loader programs
+play music.
+
+| File | Played by | Songs | Where |
+|---|---|---|---|
+| `M_TUNE1` | `AM-START` | 1 | the title / credits attract (`$2E4`) |
+| `M_TUNE2` | `AM-START` | 8 | one per story page; page 7's keeps playing over the hero choice |
+| `M_TUNE3` | `AM-END` | 2 | the ending: the first over pictures 0-3, the second over the last picture |
+
+So the Amiga has **no in-game music**: the game itself only plays the
+`g14a6` effects ([sound.md](sound.md)).
+
+The intro, in `AM-START`:
+
+1. The title attract (state table `$240`) with the `M_TUNE1` song.
+2. On fire, the story (table `$288`): for each page 0-7 the voices are
+   stopped, `AMERICAN.GRA` picture n is shown (`$B26`), story song n is
+   started and a key is awaited (`$954`).
+3. `$80A`: the hero choice on picture 7. Two sprites highlight a hero;
+   joystick left/right (`$966`, `$9A2`) moves them 48 pixels and sets
+   `$C4C` (0 Knight, 1 Valkyrie, 2 Barbarian); fire chooses. The
+   replayer is stopped (`$8EC` clears `$1FA0`, the volumes are zeroed).
+4. The hero's page, picture 8, 9 or 10 (`$AC0`, `$AE2`, `$B04`), until a
+   key; then `AM-GAME` runs with the hero in `$84`.
+
+The pictures (320x200) contain their text.
+
+### The replayer
+
+`AM-START` `$2304` (init) / `$238C` (play) is a classic SoundTracker
+player (`AM-END` has the same code; init at `$93C`). The level 3
+(copper) interrupt `$F4A` calls the play routine every 50 Hz frame while
+`$1FA0` is set. A song is started by
+`lea LIST,a0; move.l VAR,a1; move.l a1,a5; add.l #MODULE,a1` then the
+init: LIST holds the 15 sample offsets (relative to the loaded `M_TUNE`
+file), MODULE is the module's offset in it.
+
+- Module: 20-byte title; 15 instruments of 30 bytes (22-byte name, then
+  length in words, volume, repeat start in bytes, repeat length in
+  words); the song length at `$1D6`; 128 positions at `$1D8`; patterns
+  of 64 rows × 4 channels × 4 bytes from `$258`.
+- Note: 12-bit period, instrument (upper nibbles), effect, parameter.
+- Speed: 6 ticks per row; the speed byte (`$2397`) is self-modified by
+  effect F.
+- A row with a period: DMA off, sample pointer, length and period set,
+  DMA back on after a short wait; then Paula's latch takes the repeat
+  part (pointer + repeat, replen), or a 2-byte silent loop when replen is
+  1. With an instrument the volume is set.
+- Effects on the other ticks (only when the parameter is not 0):
+  0/3/4/5 arpeggio (base, +high nibble, +low nibble semitones through
+  the period table at `$295A`, 856-113); 1/6/7/8 slide up (to 113);
+  2/9/A/B slide down (to 856); D volume slide; E a continuous volume
+  slide; C set volume; F set speed.
+- The init clears the first long word of every sample (Paula's silence
+  for one-shot samples).
+- Copy protection: `$22FA` XORs the instruction at `$2694` (the row
+  step); the intended step is one row (16 bytes) per row.
+
+`tol-amiga::music` finds the period table and every init call by their
+code, validates each module in the `M_TUNE` files and replays it the
+same way, with a Paula model (four channels with the latch, nearest
+sample, 3,546,895 / period Hz). Nothing from the files is copied into
+the repository.
+
 ## NES vs Amiga: sizes and mapping
 
 What is known about how the two versions relate:
@@ -502,5 +570,6 @@ damaged entry and a file with extension blocks).
    each ZDATA section.
 4. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
    palette is used for now).
-5. Music (`M_TUNE*`) format. (The samples, `g14a6`, are decoded: see
-   [sound.md](sound.md).)
+5. ~~Music (`M_TUNE*`) format.~~ Decoded: SoundTracker modules played by
+   `AM-START` / `AM-END` (see [Music](#music-m_tune1-3) below and
+   [sound.md](sound.md#music)). The samples, `g14a6`, are decoded too.

@@ -87,6 +87,8 @@ pub enum Action {
     Quit,
     /// Main menu: carry on from the newest save.
     Continue,
+    /// Main menu: the new-game intro (story, hero choice).
+    Intro,
     /// Main menu: a new game with this character (0-2).
     NewGame(usize),
     /// Pause menu: back to the main menu.

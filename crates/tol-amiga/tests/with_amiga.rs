@@ -287,3 +287,29 @@ fn sounds_from_g14a6() {
     // The stairs (12, 13) are silent on the Amiga.
     assert!(s.get(12).is_none() && s.get(13).is_none());
 }
+
+#[test]
+fn music_from_m_tunes() {
+    use tol_amiga::music::{songs, Player};
+    let Some(src) = source() else { return };
+    let dec = |n: &str| decompress(src.read(n).expect(n)).expect("decompress");
+    let start = dec("AM-START");
+    let (t1, t2, t3) = (dec("M_TUNE1"), dec("M_TUNE2"), dec("M_TUNE3"));
+    let intro = songs(&start, &[&t1, &t2]).unwrap();
+    // The title tune from M_TUNE1, then one song for each story page.
+    let files: Vec<usize> = intro.iter().map(|s| s.0).collect();
+    assert_eq!(files, [0, 1, 1, 1, 1, 1, 1, 1, 1]);
+    let end = songs(&dec("AM-END"), &[&t3]).unwrap();
+    assert_eq!(end.len(), 2);
+    for (_, song) in intro.iter().chain(end.iter()) {
+        let mut p = Player::new();
+        let mut energy = 0.0;
+        for _ in 0..50 * 8 {
+            p.frame(song);
+            let mut buf = vec![0.0f32; 882];
+            p.paula.render(song, &mut buf, 44100.0, 0.25);
+            energy += buf.iter().map(|x| x * x).sum::<f32>();
+        }
+        assert!(energy > 1.0, "{energy}");
+    }
+}

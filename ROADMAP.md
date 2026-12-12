@@ -27,7 +27,7 @@ Each step is checked against the Amiga original running in an emulator.
     walk cycles
   - Collision by the Amiga's own rule (3-tile leading edge, attribute
     dispatch), decoded from `AM-GAME`
-  - AppImage main program (tolview ships beside it)
+  - AppImage main program (the game only; tolview is a developer tool)
 - [x] **Buildings**: the 44 building placements read from `AM-GAME`;
   roofs outdoors, entering through doors (with locks), interior layers
   with the second tile bank and interior attributes, stairs between
@@ -38,10 +38,16 @@ Each step is checked against the Amiga original running in an emulator.
   menus), save anywhere (8 slots, quick save) plus the inn save, fast
   travel between visited towns, corner assist, full / wide / classic view,
   NES button layout and rebindable keys, difficulty rules defined
-- [x] **NES music** (`tol-nes-music`): the NES soundtrack from the
-  player's own ROM, played by the NES sound driver on an embedded 6502 +
-  2A03 APU; overworld and town music in `tol`, music on/off and volume
-  settings ([docs/nes-music.md](docs/nes-music.md))
+- [x] **Amiga music** (`tol-amiga::music`): `M_TUNE1-3` from the
+  player's own files, played by a Rust port of the Amiga's SoundTracker
+  replayer on four Paula channels: title, story pages, ending (the Amiga
+  has no in-game music); music on/off and volume settings
+  ([docs/sound.md](docs/sound.md#music)). The NES soundtrack
+  (`tol-nes-music`, which needed the NES ROM) was removed: the game needs
+  only the Amiga files.
+- [x] **Amiga intro on New game**: the story pages, the hero choice and
+  the hero's page from `AMERICAN.GRA`, then the Amiga's start upstairs in
+  the Eralan inn (`$5A34`) at 6 o'clock
 - [x] **Combat** ([docs/combat.md](docs/combat.md)): the Amiga spawner,
   score ramp, chase AI, melee reach, monster missile, health candle,
   death and restart, score; Classic and Remastered rules

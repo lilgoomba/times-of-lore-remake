@@ -120,8 +120,8 @@ pub struct Settings {
     pub view: View,
     pub fullscreen: bool,
     pub scale: u32,
-    // [audio]: music = the NES soundtrack (needs the NES ROM, see
-    // audio.rs); sfx_volume is for the Amiga sound effects (audio::Sfx)
+    // [audio]: music = the Amiga tunes (M_TUNE1-3: title, intro, ending;
+    // audio::Jukebox); sfx_volume is for the Amiga sound effects (audio::Sfx)
     pub music: bool,
     pub music_volume: u8,
     pub sfx_volume: u8,
@@ -218,7 +218,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "classic"], help: "full screen 320x200 (NES), wide 16:9, or the Amiga's small window" },
     Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
     Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
-    Entry { section: "audio", key: "music", label: "Music", options: ON_OFF, help: "background music" },
+    Entry { section: "audio", key: "music", label: "Music", options: ON_OFF, help: "the Amiga tunes: title, intro, ending" },
     Entry { section: "audio", key: "music_volume", label: "Music volume", options: VOLUME, help: "0-100" },
     Entry { section: "audio", key: "sfx_volume", label: "Sound volume", options: VOLUME, help: "0-100" },
     Entry { section: "keys", key: "up", label: "Key: up", options: &[], help: "" },

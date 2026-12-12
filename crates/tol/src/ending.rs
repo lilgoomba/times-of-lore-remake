@@ -1,7 +1,7 @@
 //! The victory: the five ending pictures of `AMER_END.DAT` (the Amiga
 //! `AM-END` program shows them after the Medallion is taken; their text
 //! is part of the pictures), read from the player's own disk, with the
-//! NES ending song.
+//! Amiga's own ending songs (`M_TUNE3`).
 
 use crate::world::Frame;
 use crate::Game;
@@ -86,18 +86,24 @@ impl Game {
             );
             return;
         };
-        // Nearest-neighbour fit, keeping the aspect ratio.
-        let s = (f.w as f64 / p.w as f64).min(f.h as f64 / p.h as f64);
-        let (w, h) = ((p.w as f64 * s) as usize, (p.h as f64 * s) as usize);
-        let (x0, y0) = ((f.w - w) / 2, (f.h - h) / 2);
-        for y in 0..h {
-            let sy = (y as f64 / s) as usize;
-            for x in 0..w {
-                let sx = (x as f64 / s) as usize;
-                let si = (sy.min(p.h - 1) * p.w + sx.min(p.w - 1)) * 3;
-                let di = ((y0 + y) * f.w + x0 + x) * 3;
-                f.px[di..di + 3].copy_from_slice(&p.px[si..si + 3]);
-            }
+        draw_picture(f, p);
+    }
+}
+
+/// Draws `p` as large as fits, centred, keeping the aspect ratio
+/// (nearest neighbour). Returns where it went and the scale.
+pub(crate) fn draw_picture(f: &mut Frame, p: &Frame) -> (usize, usize, f64) {
+    let s = (f.w as f64 / p.w as f64).min(f.h as f64 / p.h as f64);
+    let (w, h) = ((p.w as f64 * s) as usize, (p.h as f64 * s) as usize);
+    let (x0, y0) = ((f.w - w) / 2, (f.h - h) / 2);
+    for y in 0..h {
+        let sy = (y as f64 / s) as usize;
+        for x in 0..w {
+            let sx = (x as f64 / s) as usize;
+            let si = (sy.min(p.h - 1) * p.w + sx.min(p.w - 1)) * 3;
+            let di = ((y0 + y) * f.w + x0 + x) * 3;
+            f.px[di..di + 3].copy_from_slice(&p.px[si..si + 3]);
         }
     }
+    (x0, y0, s)
 }

@@ -1,8 +1,8 @@
 //! The main menu: Continue, New game (choose the hero), Load game,
 //! Settings and Quit, over a picture from the player's own
-//! `AMERICAN.GRA` (the intro's landscape; the hero choice shows the
-//! intro's own "choose your character" screen). The NES title song
-//! plays when the NES ROM is there.
+//! `AMERICAN.GRA` (the intro's landscape), with the Amiga title song
+//! (`M_TUNE1`). New game plays the intro (`intro.rs`); the hero list
+//! here is only used when the intro pictures cannot be read.
 
 use crate::menu::{Action, Item, Page};
 use crate::save::{play_time, Slot};
@@ -77,7 +77,7 @@ impl Game {
                 };
                 let items = vec![
                     cont,
-                    Item::new("New game", Action::Open(Page::NewGame))
+                    Item::new("New game", Action::Intro)
                         .help("start the adventure: choose your hero"),
                     Item::new("Load game", Action::Open(Page::Load)).help("choose a saved game"),
                     Item::new("Settings", Action::Open(Page::Settings)),

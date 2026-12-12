@@ -79,4 +79,5 @@ version has no Amiga counterpart.
 
 ## Music
 
-The NES dungeon song plays in the dungeons and on the tower top.
+None: the Amiga plays no music in the game itself, dungeons included
+([sound.md](sound.md#music)).

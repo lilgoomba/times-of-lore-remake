@@ -148,6 +148,8 @@ pub struct Overworld {
     pub endings: Vec<Frame>,
     /// The intro pictures (`AMERICAN.GRA`), as RGB.
     pub intro: Vec<Frame>,
+    /// The Amiga songs (`M_TUNE1-3`); empty if they could not be read.
+    pub tunes: crate::audio::Tunes,
     /// The 8x8 item icons (`None` = transparent).
     pub icons: Vec<[Option<[u8; 3]>; 64]>,
     /// Animated tiles (water, fire, torches): first tile and, per frame,
@@ -247,6 +249,10 @@ impl Overworld {
             .collect();
         let endings = crate::ending::load_pictures(amiga);
         let intro = crate::ending::load_pictures_from(amiga, "AMERICAN.GRA");
+        let tunes = crate::audio::Tunes::load(amiga).unwrap_or_else(|e| {
+            eprintln!("tol: no music: {e}");
+            crate::audio::Tunes::default()
+        });
         let (anim_first, anim) = match tol_amiga::maps::tile_animation(
             prog.get(tol_amiga::program::CODE_START..).unwrap_or(&[]),
             &alldata,
@@ -280,6 +286,7 @@ impl Overworld {
         };
         Ok(Overworld {
             intro,
+            tunes,
             anim_first,
             anim,
             anim_frame: std::cell::Cell::new(0),

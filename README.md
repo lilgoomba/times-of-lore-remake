@@ -37,9 +37,9 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   decompressor, pictures, 32x32 sprite cells, 16x16 wall tiles, the 8x8
   map tiles, the outdoor world, the building/dungeon maps, the tile
   attribute table (collision) and the font.
-- **`tol`**, the game: a main menu (Continue, New game with the choice
-  of Knight, Valkyrie or Barbarian, Load game, Settings, Quit) over the
-  intro's own pictures, with the NES title song; a new hero wakes
+- **`tol`**, the game: a main menu (Continue, New game, Load game,
+  Settings, Quit) over the intro's own pictures, with the Amiga title
+  song; New game plays the Amiga intro and its hero choice; a new hero wakes
   upstairs in the Eralan inn at 6 o'clock, as on the Amiga; walk the Amiga outdoor
   world with the Amiga player sprites at the Amiga's pace, smooth
   scrolling, a player-centred camera, keyboard or gamepad, integer
@@ -79,8 +79,8 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   things, and the innkeepers of all seven inns rent rooms (10 gold: a
   night in the inn's bed until morning, healing as you sleep, then the
   game is saved). The two dungeons are
-  reachable (one needs the white key), with their own monsters and the
-  NES dungeon music. Remastered: walk-over pickup, the dagger and axe
+  reachable (one needs the white key), with their own monsters.
+  Remastered: walk-over pickup, the dagger and axe
   always come back, boots stay on overnight, people are never struck by
   accident, the Lyche's drain is halved. Details:
   [docs/items.md](docs/items.md), [docs/npcs.md](docs/npcs.md),
@@ -90,11 +90,18 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   prison, the Lyche, the Archmage and the Grey Abbot, through to the
   Medallion and the Amiga ending pictures. Quest progress is saved. See
   [docs/quests.md](docs/quests.md).
-- **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
-- **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
-  NES soundtrack (overworld and town music) by running the NES game's own
-  sound driver on a built-in 6502 + APU. Optional: without the ROM there
-  is no music. See [docs/nes-music.md](docs/nes-music.md).
+- **The Amiga intro**: New game plays the Amiga's story pages
+  (`AMERICAN.GRA`, each page with its own song), the hero choice
+  (Left/Right, then Space/Enter) and the chosen hero's page, then you
+  wake upstairs in the Eralan inn at 6 o'clock, where the Amiga starts.
+  Space/Enter/pad A turns the page, Esc/Start skips to the hero choice.
+- **Music**: the Amiga game's own tunes (`M_TUNE1-3`, on the same disk),
+  played by a Rust port of the Amiga's replayer on four Paula channels:
+  the title song, the eight story songs and the two ending songs. As on
+  the Amiga there is no music while playing. Music on/off and volume are
+  in the settings menu. See [docs/sound.md](docs/sound.md#music).
+- **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`), for
+  developers (not in the AppImage).
 - **Sound effects**: the Amiga game's own samples (`g14a6`), played as
   Paula plays them, for footsteps, swings, hits, deaths, throws, pickups, doors,
   stairs, the menu and the victory; volume is `sfx_volume` in the
@@ -103,8 +110,8 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
 **Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
 (NES ROM parser, CHR decompressor, NES overworld decoder, see
 [docs/rom-notes.md](docs/rom-notes.md)) are from the project's first
-direction. They are kept as reference tooling; `tol` uses `tol-rom` only
-to load the ROM for the music.
+direction. They are kept as reference tooling for developers; the game
+(`tol`) and the AppImage never use a NES ROM.
 
 ## Running
 
@@ -116,7 +123,6 @@ Get the Linux x86-64 AppImage from the
 chmod +x times-of-lore-remake-*.AppImage
 ./times-of-lore-remake-*.AppImage --amiga "/path/to/Times of Lore.adf"
 ./times-of-lore-remake-*.AppImage --amiga /path/to/TimesOfLore     # WHDLoad install
-./times-of-lore-remake-*.AppImage tolview --amiga                  # the asset viewer
 ```
 
 The AppImage starts `tol`. Without `--amiga`, the files are looked for in
@@ -124,10 +130,8 @@ The AppImage starts `tol`. Without `--amiga`, the files are looked for in
 holding the program or AppImage, and the current folder (a `.adf` file, or
 a folder containing the game files).
 
-**Music (optional):** put your NES ROM, `Times of Lore (USA).nes`, in
-`~/.local/share/times-of-lore-remake/` (or next to the AppImage, or set
-`$TOL_ROM`, or pass `--nes-rom <file>`). `tol` then plays the NES
-soundtrack; music on/off and volume are in the settings menu.
+Your Amiga files are all the game needs: the graphics, the world, the
+sound effects and the music all come from them.
 
 Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
 SDL2 is bundled. If FUSE is unavailable, run with
@@ -155,14 +159,20 @@ select, Esc (B) go back.
 (`--load`, `--pos`, `--inside`, `--area`, `--travel`, `--do`, `--walk`,
 `--route`, `--frames`, `--menu`, `--autofight`, `--free`, `--give`,
 `--score`, `--health`, `--screenshot`) starts the game at once instead.
-`--menu title` or `--menu newgame` with `--screenshot` shows the menu.
+`--menu title` or `--menu newgame` with `--screenshot` shows the menu;
+`--menu intro:N` shows page N of the new-game intro (0-6 the story, 7
+the hero choice, 8-10 the Knight, Valkyrie and Barbarian pages; without
+`--screenshot` the window opens on it). `--song title`, `story:1`-`8` or
+`ending:1`-`2` plays that Amiga song all the time (to listen to it).
+A new game (and every option that does not say where to start) begins
+upstairs in the Eralan inn, as on the Amiga.
 
 ```text
 tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]
     [--classic] [--set KEY=VALUE] [--config FILE] [--settings] [--load SLOT]
     [--screenshot FILE [--walk DX,DY --frames N | --route LIST] [--menu PAGE]
                        [--travel TOWN] [--save-to SLOT] [--autofight]]
-    [--score N] [--health N] [--info] [--version]
+    [--score N] [--health N] [--song NAME] [--info] [--version]
 ```
 
 **Settings** live in `~/.config/times-of-lore-remake/settings.ini`
@@ -185,7 +195,8 @@ times `--scale`) without a window.
 
 ### `tolview`
 
-`tolview` (also `tol tolview` or `AppImage tolview`) browses the Amiga
+`tolview` (also `tol tolview` when it is installed beside `tol`; it is
+not in the AppImage) browses the Amiga
 graphics (`--amiga`, see "Amiga graphics" below) and, as legacy reference
 tooling, the NES tile sheets. Without a path, NES mode looks for the ROM in this order:
 
@@ -242,7 +253,7 @@ cargo build --release --locked
 
 cargo test --workspace --locked              # no game files needed
 TOL_AMIGA=/path/to/disk.adf cargo test --workspace   # plus Amiga data checks
-TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # NES checks (music, legacy)
+TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # legacy NES tooling checks
 ```
 
 Build the AppImage (downloads linuxdeploy if needed):
@@ -272,7 +283,7 @@ Lore").
 
 ## Legacy: which NES ROM?
 
-Needed for the music and the legacy NES tooling (`tol-rom`, `tolview` NES mode).
+Only for the legacy NES tooling (`tol-rom`, `tolview` NES mode); the game does not use it.
 It was analysed with *Times of Lore (USA)* (NES-5T-USA, Toho, 1991).
 `tolview --info` prints its header and hashes:
 

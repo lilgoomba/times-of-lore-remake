@@ -8,6 +8,7 @@ mod audio;
 mod combat;
 mod ending;
 mod game;
+mod intro;
 mod items;
 mod menu;
 mod npcs;
@@ -35,7 +36,8 @@ tol - Times of Lore remake: overworld prototype
 
 USAGE:
     tol [OPTIONS]
-    tol tolview [TOLVIEW OPTIONS]   Run the asset viewer (tolview --help)
+    tol tolview [TOLVIEW OPTIONS]   Run the asset viewer, when it is installed
+                                    beside tol (developer builds)
 
 OPTIONS:
     --amiga <path>        Amiga disk image (.adf) or folder with the game files
@@ -60,7 +62,9 @@ OPTIONS:
     --do <list>           With --screenshot: run commands (talk, take, use:N,
                           say:N, attack, wait:N) after walking
     --menu <page>         With --screenshot: open a menu (command, pause, save,
-                          load, travel, settings, inn)
+                          load, travel, settings, inn, title, newgame), or
+                          intro[:N] for page N of the new-game intro (0-6
+                          story, 7 hero choice, 8-10 the heroes)
     --load <slot>         Start from a saved game (1-8, quick or inn)
     --travel <town>       With --screenshot: fast travel first (eralan, lankwell,
                           rhyder, treela, hampton, canestor, lone-inn)
@@ -70,10 +74,8 @@ OPTIONS:
     --config <file>       Settings file (default
                           ~/.config/times-of-lore-remake/settings.ini)
     --settings            Print the settings file path and contents, then exit
-    --nes-rom <file>      NES ROM that supplies the music (optional; default:
-                          search, see below)
-    --song <name>         Play this NES song all the time (title, intro,
-                          overworld, dungeon, town, ending, finale)
+    --song <name>         Play this Amiga song all the time (title,
+                          story:1-8, ending:1-2)
     -h, --help            Print this help
     -V, --version         Print the version and exit
 
@@ -94,10 +96,8 @@ FILES:
     in $TOL_AMIGA, ~/.local/share/times-of-lore-remake/amiga/, the program's
     folder and the current folder.
 
-    Music (optional) comes from your own NES cartridge dump, \"Times of Lore
-    (USA).nes\": the NES game's soundtrack, played by its own sound driver.
-    It is searched in $TOL_ROM, ~/.local/share/times-of-lore-remake/, the
-    program's folder and the current folder. Without it the game is silent.
+    The music is the Amiga game's own (M_TUNE1-3 on the same disk): the
+    title, the story pages of the intro and the ending, as on the Amiga.
     Music on/off and volume are in the settings menu ([audio] in the file).
 ";
 
@@ -124,8 +124,9 @@ struct Args {
     sets: Vec<(String, String)>,
     config: Option<PathBuf>,
     print_settings: bool,
-    nes_rom: Option<PathBuf>,
-    song: Option<tol_nes_music::Song>,
+    song: Option<audio::Song>,
+    /// `--menu intro[:N]`: show this page of the new-game intro.
+    intro: Option<usize>,
     autofight: bool,
     score: Option<u32>,
     health: Option<i32>,
@@ -149,6 +150,7 @@ impl Args {
             || self.area.is_some()
             || self.travel.is_some()
             || self.menu.is_some()
+            || self.intro.is_some()
             || !self.actions.is_empty()
             || !self.route.is_empty()
             || self.walk != Input::default()
@@ -264,7 +266,21 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--frames" => a.frames = val()?.parse().map_err(|e| format!("--frames: {e}"))?,
             "--dump-sprites" => a.dump_sprites = Some(val()?.into()),
             "--buildings" => a.buildings = true,
-            "--menu" => a.menu = Some(qol::parse_page(&val()?)?),
+            "--menu" => {
+                let v = val()?;
+                if let Some(n) = v.strip_prefix("intro") {
+                    let n = match n.strip_prefix(':') {
+                        Some(n) => n.parse().ok().filter(|&n| n <= intro::LAST),
+                        None if n.is_empty() => Some(0),
+                        None => None,
+                    };
+                    a.intro = Some(n.ok_or_else(|| {
+                        format!("--menu {v:?}: intro pages are 0-{}", intro::LAST)
+                    })?);
+                } else {
+                    a.menu = Some(qol::parse_page(&v)?);
+                }
+            }
             "--travel" => {
                 let t = val()?;
                 travel::town(&t).ok_or_else(|| format!("unknown town {t:?}"))?;
@@ -282,12 +298,10 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 a.sets.push((k.trim().to_string(), v.to_string()));
             }
             "--config" => a.config = Some(val()?.into()),
-            "--nes-rom" => a.nes_rom = Some(val()?.into()),
             "--song" => {
                 let v = val()?;
                 a.song = Some(
-                    tol_nes_music::find_song(&v)
-                        .ok_or_else(|| format!("--song: unknown song {v:?}"))?,
+                    audio::Song::parse(&v).ok_or_else(|| format!("--song: unknown song {v:?}"))?,
                 )
             }
             "--settings" => a.print_settings = true,
@@ -581,6 +595,8 @@ pub(crate) struct Game {
     pub(crate) talk_flags: npcs::Flags,
     /// The victory pictures are showing.
     pub(crate) ending: Option<ending::Ending>,
+    /// The new-game intro is showing.
+    pub(crate) intro: Option<intro::Intro>,
     /// The travel menu was opened by the Green Scroll (any town).
     pub(crate) scroll_travel: bool,
     autofight: bool,
@@ -679,6 +695,7 @@ impl Game {
             plot: None,
             talk_flags: npcs::Flags::default(),
             ending: None,
+            intro: None,
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,
@@ -788,16 +805,17 @@ impl Game {
 
     /// Where the player is, for the soundtrack.
     pub(crate) fn place(&self) -> audio::Place {
-        if self.title {
+        if let Some(i) = &self.intro {
+            i.place()
+        } else if self.title {
             audio::Place::Title
-        } else if self.ending.is_some() {
-            audio::Place::Ending
-        } else if self.state.dungeon.is_some() {
-            audio::Place::Dungeon
-        } else if self.state.inside.is_some() {
-            audio::Place::Town
+        } else if let Some(e) = &self.ending {
+            // `AM-END`: the first song under pictures 0-3, the second
+            // under the last one.
+            let last = self.world.endings.len().max(1) - 1;
+            audio::Place::Ending(u8::from(e.picture >= last.min(4)))
         } else {
-            audio::Place::Overworld
+            audio::Place::Game
         }
     }
 
@@ -1194,6 +1212,10 @@ impl Game {
     /// The whole picture: the world (in the Amiga's small window with the
     /// classic view), the status line, the message line and any menu.
     fn draw(&mut self, f: &mut Frame) {
+        if self.intro.is_some() {
+            self.draw_intro(f);
+            return;
+        }
         if self.title {
             self.draw_title(f);
             return;
@@ -1580,11 +1602,6 @@ fn main() -> ExitCode {
     let loaded = load(&args);
     if args.info {
         print_info(&loaded);
-        let (_, rom, status) = audio::load_rom(args.nes_rom.as_deref());
-        match rom {
-            Some(p) => println!("NES ROM:     {} ({status})", p.display()),
-            None => println!("NES ROM:     {status}"),
-        }
         return if loaded.world.is_some() {
             ExitCode::SUCCESS
         } else {
@@ -1638,6 +1655,11 @@ fn main() -> ExitCode {
                     Some(slot) => g.save_to(slot),
                     None => {}
                 }
+                if let Some(n) = args.intro {
+                    g.show_title();
+                    g.start_intro();
+                    g.intro_page(n);
+                }
                 if let Some(p) = args.menu {
                     if p == Page::Title {
                         g.show_title();
@@ -1676,10 +1698,12 @@ fn main() -> ExitCode {
     for m in &messages {
         eprintln!("{m}");
     }
-    let (driver, _, status) = audio::load_rom(args.nes_rom.as_deref());
-    eprintln!("tol: music: {status}");
+    let tunes = game
+        .as_ref()
+        .map(|g| g.world.tunes.clone())
+        .unwrap_or_default();
     let music = audio::Jukebox::new(
-        driver,
+        tunes,
         audio::MusicSettings {
             enabled: settings.music,
             volume: settings.music_volume,
@@ -1688,6 +1712,11 @@ fn main() -> ExitCode {
     if let Some(g) = &mut game {
         if !args.skips_title() {
             g.show_title();
+        }
+        if let Some(n) = args.intro {
+            g.show_title();
+            g.start_intro();
+            g.intro_page(n);
         }
     }
     match run_window(game, &messages, &settings, music, args.song) {
@@ -1841,7 +1870,7 @@ fn run_window(
     messages: &[String],
     settings: &Settings,
     jukebox: audio::Jukebox,
-    forced_song: Option<tol_nes_music::Song>,
+    forced_song: Option<audio::Song>,
 ) -> Result<(), String> {
     use sdl2::controller::{Axis, Button};
     use sdl2::event::Event;
@@ -1940,7 +1969,7 @@ fn run_window(
                     if keys.down.contains(&k) {
                         ctl.down = true;
                     }
-                    if g.menu.is_open() {
+                    if g.menu.is_open() || g.intro.is_some() {
                         if let Some(n) = nav(k) {
                             g.menu_nav(n);
                         }
@@ -2014,7 +2043,7 @@ fn run_window(
                     }
                     // NES layout (QoL item 3): A attack, B command menu,
                     // Start pause / game options.
-                    if g.menu.is_open() {
+                    if g.menu.is_open() || g.intro.is_some() {
                         let n = match button {
                             Button::DPadUp => Some(Nav::Up),
                             Button::DPadDown => Some(Nav::Down),
@@ -2099,7 +2128,7 @@ fn run_window(
                 },
             ),
         };
-        music.set(Some(forced_song.unwrap_or(place.song())), music_settings);
+        music.set(forced_song.or(place.song()), music_settings);
         if let Some(g) = &mut game {
             let play = std::mem::take(&mut g.sfx);
             music.effects(&play, g.settings.sfx_volume);
@@ -2568,10 +2597,31 @@ mod tests {
         assert!(!cont.enabled, "no save, no Continue");
         assert_eq!(g.menu.top().unwrap().sel, 1, "New game is chosen");
         g.menu_nav(Nav::Confirm);
-        assert_eq!(g.menu.top().map(|s| s.page), Some(Page::NewGame));
-        g.menu_nav(Nav::Down);
+        // The Amiga intro: story pages with their songs, then the hero
+        // choice and the hero's page.
+        assert_eq!(g.intro.map(|i| i.page), Some(0));
+        assert_eq!(g.place(), audio::Place::Story(0));
         g.menu_nav(Nav::Confirm);
-        assert!(!g.title && !g.menu.is_open());
+        assert_eq!(g.place(), audio::Place::Story(1));
+        g.menu_nav(Nav::Back);
+        assert_eq!(g.intro.map(|i| i.page), Some(intro::CHOOSE), "skipped");
+        g.menu_nav(Nav::Back);
+        assert!(g.intro.is_none() && g.title, "back to the main menu");
+        assert_eq!(g.place(), audio::Place::Title);
+        g.menu_nav(Nav::Confirm);
+        g.intro_page(intro::CHOOSE);
+        g.menu_nav(Nav::Right);
+        g.menu_nav(Nav::Right);
+        g.menu_nav(Nav::Left);
+        g.menu_nav(Nav::Confirm);
+        assert_eq!(g.intro.map(|i| i.page), Some(intro::CHOOSE + 2));
+        assert_eq!(g.place(), audio::Place::Game, "the hero's page is silent");
+        let mut f = Frame::new(320, 200);
+        g.draw(&mut f);
+        assert_eq!(&f.px[..3], &g.world.intro[intro::CHOOSE + 2].px[..3]);
+        g.menu_nav(Nav::Confirm);
+        assert!(!g.title && !g.menu.is_open() && g.intro.is_none());
+        assert!(g.state.inside.is_some(), "upstairs in the inn");
         assert_eq!(g.character, 1, "the Valkyrie");
         g.tick(Input::default());
         assert_eq!(g.play_ticks, 1);
@@ -2637,7 +2687,7 @@ mod tests {
         g.enter_area(2);
         assert_eq!(g.state.dungeon, Some(2));
         assert!(g.state.inside.is_none());
-        assert_eq!(g.place(), audio::Place::Dungeon);
+        assert_eq!(g.place(), audio::Place::Game, "no music in the game");
         assert!(g.combat_ctx(false).spawns && !g.combat_ctx(false).outdoors);
         // Lodging takes 10 gold; boots stay on with Remastered rules.
         g.items.boots = true;
@@ -2658,15 +2708,20 @@ mod tests {
         assert!(parse_args(&argv("--scale 0")).is_err());
         assert!(parse_args(&argv("--amiga")).is_err());
         assert!(parse_args(&argv("--song nope")).is_err());
+        assert!(parse_args(&argv("--nes-rom x.nes")).is_err());
+        assert!(parse_args(&argv("--menu intro:11")).is_err());
+        assert!(parse_args(&argv("--menu introx")).is_err());
     }
 
     #[test]
     fn parses_music_options() {
-        let a = parse_args(&argv("--nes-rom tol.nes --song town"))
+        let a = parse_args(&argv("--song story:2 --menu intro:7"))
             .unwrap()
             .unwrap();
-        assert_eq!(a.nes_rom, Some(PathBuf::from("tol.nes")));
-        assert_eq!(a.song, Some(tol_nes_music::songs::TOWN));
+        assert_eq!(a.song, Some(audio::Song::Story(1)));
+        assert_eq!(a.intro, Some(7));
+        let a = parse_args(&argv("--menu intro")).unwrap().unwrap();
+        assert_eq!(a.intro, Some(0));
     }
 
     #[test]

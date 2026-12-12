@@ -22,6 +22,7 @@ pub mod graphics;
 pub mod lore;
 pub mod m68k;
 pub mod maps;
+pub mod music;
 pub mod objects;
 pub mod program;
 pub mod schedules;

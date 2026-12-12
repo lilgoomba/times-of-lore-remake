@@ -273,6 +273,10 @@ impl Game {
 
     /// A key press while the menu is open.
     pub(crate) fn menu_nav(&mut self, n: Nav) {
+        if self.intro.is_some() {
+            self.intro_nav(n);
+            return;
+        }
         let sel = self.menu.selected();
         match self.menu.nav(n) {
             Outcome::Act(a, dir) => {
@@ -331,6 +335,7 @@ impl Game {
             Action::Quit => self.quit = true,
             Action::Continue => self.continue_game(),
             Action::NewGame(c) => self.new_game(c),
+            Action::Intro => self.start_intro(),
             Action::ToTitle => self.show_title(),
         }
     }

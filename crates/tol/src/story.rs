@@ -849,7 +849,7 @@ mod tests {
         );
         take(&mut g, st::MEDALLION);
         assert!(g.ending.is_some(), "victory");
-        assert_eq!(g.place(), crate::audio::Place::Ending);
+        assert_eq!(g.place(), crate::audio::Place::Ending(0));
         // Saves keep the story.
         g.plot_sync_in();
         let saved = g.snapshot();

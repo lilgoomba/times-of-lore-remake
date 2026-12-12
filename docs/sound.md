@@ -1,25 +1,24 @@
-# Sound effects
+# Sound effects and music
 
 `tol` plays the Amiga game's own sound effects: the 8-bit samples in
 `tol_data/g14a6`, played the way `AM-GAME` plays them on Paula. Nothing
 is copied into the repository; `tol-amiga::sounds` reads the sample
 file and the effect table from the player's own disk or install at run
 time. Without `g14a6` the game runs with no effects (and says so on
-stderr). The NES soundtrack (`docs/nes-music.md`) is separate and still
-needs the NES ROM; the two are mixed into the same output.
+stderr). The music is the Amiga's own too ([Music](#music) below); both
+are mixed into the same output. No NES ROM is used.
 
 ## Option A or option B
 
 | | A: Amiga Paula samples | B: NES APU effects |
 |---|---|---|
-| Needs | the Amiga files (already required) | the NES ROM (optional today) |
+| Needs | the Amiga files (already required) | the NES ROM |
 | Sound | the original sampled hits, swings and doors | synthesized pulse/noise blips |
 | Events | the Amiga callers are decoded (below), so each effect is the one the Amiga plays for that event | NES `$87-$AD` are known to be effects, but which NES routine plays which one is not decoded |
-| Mixing | four extra channels, mixed with the music | the effects take over NES channels and cut the music's parts while they play |
+| Mixing | four extra channels, mixed with the music | the effects would take over NES channels |
 
 **A is used**: it works for every player (the Amiga files are needed to
-play at all), matches the Amiga graphics and events, and leaves the NES
-music untouched.
+play at all) and matches the Amiga graphics and events.
 
 ## The player (`$10ECE`)
 
@@ -68,3 +67,41 @@ All 25 callers are `pea #n; jsr $10ECE` in the disk build of `AM-GAME`.
 An earlier version of this table took `$12` for the weapon swing; it
 is the footstep (the call sits in the walk routine, after the walking
 frame is set).
+
+## Music
+
+The Amiga plays music only around the game, never in it, and `tol` does
+the same. All of it comes from the player's own `M_TUNE1-3`
+([amiga-notes.md](amiga-notes.md#music-m_tune1-3) has the details):
+
+| Tune | Songs | `tol` plays it |
+|---|---|---|
+| `M_TUNE1` | 1 | on the main menu (the Amiga title) |
+| `M_TUNE2` | 8 | the new-game intro: story page n has song n; page 7's goes on over the hero choice; the hero's page is silent |
+| `M_TUNE3` | 2 | the ending: song 1 over pictures 1-4, song 2 over the last one |
+| — | — | nothing in the game itself (outdoors, in towns and dungeons): the Amiga has no in-game music |
+
+How it plays:
+
+- `tol-amiga::music::songs` finds the replayer's period table and its
+  init calls in `AM-START` / `AM-END` by their code, and the module and
+  the 15 sample offsets each call uses; each module is checked
+  (song length 1-128, patterns within the file) to find the `M_TUNE`
+  file it lives in.
+- `Player::frame` is the Amiga's play routine, called 50 times a second:
+  6 ticks per row (effect F changes it), new notes on the first tick,
+  arpeggio, slides and volume effects on the others, exactly as
+  `$238C` does them.
+- `Paula` holds the four channels with Paula's latch: a new note starts
+  the sample from the start, then repeats its loop part (or goes silent
+  for a one-shot sample). Each channel steps through its sample at
+  3,546,895 / period Hz, volume 0-64.
+- `tol`'s `Jukebox` (`crates/tol/src/audio.rs`) picks the song for the
+  place (main menu, intro page, ending picture), restarts a song from its
+  beginning when it changes (after a quarter-second fade), and applies
+  the `music` (on/off) and `music_volume` settings; the effects are mixed
+  on top at `sfx_volume`.
+- Missing or unreadable `M_TUNE` files only mean no music (stderr says
+  why).
+
+`tol --song title|story:1-8|ending:1-2` plays one song all the time.

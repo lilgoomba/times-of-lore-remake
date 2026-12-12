@@ -1,8 +1,9 @@
 # Build, test, clippy and rustfmt on Linux, then build the Linux AppImage
 # and keep it as a workflow artifact.
 #
-# No job has the original ROM: the tests that need it
-# (crates/tol-rom/tests/with_rom.rs, TOL_ROM) skip themselves.
+# No job has the original game files: the tests that need them (TOL_AMIGA
+# for the Amiga files; TOL_ROM for the NES research crate tol-rom) skip
+# themselves.
 name: CI
 
 on:
@@ -33,7 +34,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Build
         run: cargo build --workspace --all-targets --locked
-      - name: Test (ROM tests skip without TOL_ROM)
+      - name: Test (game-file tests skip without TOL_AMIGA / TOL_ROM)
         run: cargo test --workspace --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -53,16 +54,20 @@ jobs:
           if find build/squashfs-root -type f | grep -iE '\.(nes|fds|unf|unif|adf|adz|hdf|7z|lha|chr)$'; then
             echo "game data in the AppImage"; exit 1
           fi
-          # AppRun starts tol, the game prototype; tolview ships beside it.
+          # AppRun starts tol; nothing NES is packaged.
           ./build/squashfs-root/AppRun --version | grep '^tol '
-          ./build/squashfs-root/AppRun tolview --version | grep '^tolview '
+          if find build/squashfs-root -type f -name 'tolview*' | grep .; then
+            echo "tolview is a developer tool, not packaged"; exit 1
+          fi
+          if ./build/squashfs-root/AppRun --help | grep -iE 'nes rom|\.nes|--nes|TOL_ROM|cartridge'; then
+            echo "the game mentions a NES ROM"; exit 1
+          fi
           # Without game files --info reports what is missing and exits 2.
           if ./build/squashfs-root/AppRun --info; then
             echo "expected exit 2 without game files"; exit 1
           fi
           # ...and the window shows the "missing files" screen until closed.
           SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software timeout 5 ./build/squashfs-root/AppRun || test $? -eq 124
-          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software timeout 5 ./build/squashfs-root/usr/bin/tolview || test $? -eq 124
       - uses: actions/upload-artifact@v4
         with:
           name: appimage
