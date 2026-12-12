@@ -35,9 +35,38 @@ The class word (`$2036`) holds two fields:
 
 Sprite cells come from the table `$2DA0`, which has 4 words per kind
 (one base cell per facing). A kind with four different cells walks with
-four frames per facing. A kind with one cell animates through the cells
-up to the next kind's base cell. `tol` derives the frame count that way
-**[tol]**.
+four frames per facing. The number of frames per kind is the byte
+table `$2D80` (32 bytes, found through `$3958`: `move.b (a0,d0.w),d3;
+lea $2D80(pc),a0; ...`); kind 1, the innkeeper, has 5. The sprite
+drawn is the base cell (`$11584`) plus the frame (`$115CC`) **[code]**.
+
+### Animation [code]
+
+`$3082` handles 18 of the 72 people each main-loop pass (so each person
+every 4 passes), and only those with `$11A04 == 0` and `$112B4 != 0`.
+It dispatches on the state byte `$1165C`: 0 → `$30FE`, 1 (fighting)
+→ `$339C`, 4 (walking) → `$36A4`, 3 and 5 → nothing, 2 and negative
+→ skipped. States 0, 1 and 4 call `$3958`, which steps the frame and
+wraps it at the kind's count.
+
+The people table starts everyone in state 2 (standing) except a few in
+3 or 4, and the only other writers are the fight code (state 1) and
+the schedule command 7 (`$20E4`), which in this build only ever sets
+4. So on the Amiga a standing person, the innkeepers included, shows
+a single frame; people animate while they fight or walk their
+schedule. `tol` does the same; people it moves with its own wandering
+step a frame per tile.
+
+### Schedules [code]
+
+`$1E56` runs a script per person (pointers `$11D0C`, reset each new
+day from `$11E4C`) with the hour `$11244`. Each command byte has the
+command in the high nibble and the hour in the low nibble; a command
+waits until its hour. Commands: 1 (`$202E`, change the sprite set),
+3 and 4 (`$1F3C`, walk to a route point from `$3D72`; one extra word),
+6 = end, 7 (`$20E4`, set the state). About 20 townsfolk have
+schedules (open shop, walk to the market, go home). `tol` does not
+run them yet.
 
 Names are in the pointer table `$B6E8`, one per object slot.
 

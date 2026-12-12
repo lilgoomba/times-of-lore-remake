@@ -26,6 +26,10 @@ pub enum Page {
     Topics(usize),
     /// Answer the person's question.
     Reply(usize),
+    /// The main menu.
+    Title,
+    /// New game: choose the hero.
+    NewGame,
 }
 
 /// What a [`Page::Pick`] list is for.
@@ -73,6 +77,12 @@ pub enum Action {
     /// A conversation choice with the person in this object slot.
     Say(usize, Say),
     Quit,
+    /// Main menu: carry on from the newest save.
+    Continue,
+    /// Main menu: a new game with this character (0-2).
+    NewGame(usize),
+    /// Pause menu: back to the main menu.
+    ToTitle,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +155,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, Default)]
 pub struct Menu {
     pub stack: Vec<Screen>,
+    /// Top-left corner for the main menu's first page (instead of the
+    /// middle of the frame), and no darkening behind it.
+    pub at: Option<(usize, usize)>,
 }
 
 impl Menu {
@@ -240,9 +253,16 @@ impl Menu {
             .max(16);
         let w = (inner * CW + 20).min(f.w - 4);
         let h = rows * LH + 24;
-        let x0 = (f.w - w) / 2;
-        let y0 = (f.h.saturating_sub(h + 12)) / 2;
-        dim(f);
+        let place = self
+            .at
+            .filter(|_| matches!(s.page, Page::Title | Page::NewGame));
+        let (x0, y0) = match place {
+            Some((x, y)) => (x.min(f.w.saturating_sub(w)), y.min(f.h.saturating_sub(h))),
+            None => ((f.w - w) / 2, (f.h.saturating_sub(h + 12)) / 2),
+        };
+        if place.is_none() {
+            dim(f);
+        }
         f.fill_rect(x0, y0, w, h, [24, 20, 36]);
         border(f, x0, y0, w, h, [200, 170, 90]);
         f.text(x0 + 8, y0 + 5, &s.title, [255, 220, 120]);
@@ -272,12 +292,31 @@ impl Menu {
         }
         if let Some(i) = s.items.get(s.sel) {
             if !i.help.is_empty() {
-                let max = (f.w - 8) / CW;
-                let mut help = i.help.clone();
-                help.truncate(max);
                 let y = (y0 + h + 4).min(f.h - 9);
-                f.fill_rect(0, y - 1, f.w, 9, [0, 0, 0]);
-                f.text(4, y, &help, [200, 200, 160]);
+                if place.is_some() {
+                    // Beside a picture: wrap the help under the box.
+                    let max = (f.w.saturating_sub(x0 + 2) / CW).max(8);
+                    let mut line = String::new();
+                    let mut yy = y;
+                    for word in i.help.split(' ') {
+                        if !line.is_empty() && line.len() + 1 + word.len() > max {
+                            f.text(x0, yy, &line, [200, 200, 160]);
+                            yy += 9;
+                            line.clear();
+                        }
+                        if !line.is_empty() {
+                            line.push(' ');
+                        }
+                        line.push_str(word);
+                    }
+                    f.text(x0, yy, &line, [200, 200, 160]);
+                } else {
+                    let max = (f.w - 8) / CW;
+                    let mut help = i.help.clone();
+                    help.truncate(max);
+                    f.fill_rect(0, y - 1, f.w, 9, [0, 0, 0]);
+                    f.text(4, y, &help, [200, 200, 160]);
+                }
             }
         }
     }

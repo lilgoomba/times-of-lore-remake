@@ -358,6 +358,53 @@ Stairs change the floor by one and the layer follows (`floor XOR 3`).
   folder) looks like a dump of the game state and probably contains
   them.
 
+## Timing, walking and animated tiles [code]
+
+**Main loop.** One pass of `$56EC` waits for the next 50 Hz frame and
+then redraws the 176x96 window (`$6E3E`), which takes about 1.2 frames
+by itself, so the world moves once every 2-3 frames. `tol` runs the
+world (monsters, people, missiles, tile animation, the day clock) once
+every 3 ticks (`game::UPDATE_TICKS`).
+
+**Walking (`$6184`, once a pass via `$5C30`).** The joystick table
+`$126E` maps to up, down, left, right or none; diagonals count as the
+vertical direction. Each pass moves the player 4 pixels (the fine
+scroll `$7F7E` changes by 16 where 32 is a tile; `$7F72` by 4 where 8
+is a tile), so about 67 pixels a second. On a change of direction
+the first pass only turns the sprite (`$6450`), and a reversal walks
+on for a few steps with the old facing (`$53A2`). There is **no
+acceleration**: full speed from the first step. A footstep sound
+plays every other step. The magic boots (`$1122E`) run the routine
+twice a pass, so double speed, also with no ramp.
+
+**In `tol`:** the player moves 4/3 pixel per tick (milli-pixel
+accumulator, `game::WALK_PACE`), twice that with the boots. The NES
+version starts slowly and picks up momentum; the Remastered setting
+**Walk ramp** (`walk_ramp`, default on, off in Classic) does the
+same without the boots: half speed on the first step, full speed
+after 0.8 s, back to half when the player stops or attacks. The turn
+delay and the reversal back-step are not copied (they read as lag on
+a modern pad).
+
+The player sprite is drawn at the body centre pixel (`y + 12` for the
+feet), not at the tile row; snapping it to the 8-pixel row made walking
+up and down judder against the smoothly scrolling camera.
+
+**Animated tiles (`$90A6`, every pass from `$1760`).** A counter
+`$915E` steps by 2 modulo 16: 8 frames. For each of the 32 tiles
+160-191 of bank A, frame `f` copies the source tile given by byte
+`f*32 + k` of a table (low 7 bits = source tile of 32 bytes; bit 7 =
+upside down). Both tables live in `ALLDATA.CRN` after the map header:
+the start-up code (`$5B0`) hands out `header + $139C + $190` (the
+frame table) and `+ $100` more (the source tiles). These are the
+water and surf, the brazier and camp fires, and the torches and
+stars. `tol-amiga::maps::tile_animation` finds the routine and the
+pointers by their code and reads the tables at run time.
+
+**Pictures.** The `AMERICAN.GRA` and `AMER_END.DAT` headers hold Atari
+ST palettes (3 bits a gun, every nibble 0-7); they are expanded like
+the game palette (`c → 2c+1`), so `$777` is white, not grey.
+
 ## NES vs Amiga: sizes and mapping
 
 What is known about how the two versions relate:

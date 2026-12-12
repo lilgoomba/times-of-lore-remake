@@ -37,17 +37,24 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   decompressor, pictures, 32x32 sprite cells, 16x16 wall tiles, the 8x8
   map tiles, the outdoor world, the building/dungeon maps, the tile
   attribute table (collision) and the font.
-- **`tol`**, the game prototype: walk the Amiga outdoor world with the
-  Amiga player sprites, smooth scrolling, a player-centred camera,
-  keyboard or gamepad, integer scaling, collision by the Amiga's own
-  rule, buildings with doors, locks, interiors and stairs.
+- **`tol`**, the game: a main menu (Continue, New game with the choice
+  of Knight, Valkyrie or Barbarian, Load game, Settings, Quit) over the
+  intro's own pictures, with the NES title song; walk the Amiga outdoor
+  world with the Amiga player sprites at the Amiga's pace, smooth
+  scrolling, a player-centred camera, keyboard or gamepad, integer
+  scaling, collision by the Amiga's own rule, buildings with doors,
+  locks, interiors and stairs. The water, fires and torches animate as
+  on the Amiga, and the world moves at the original's main-loop rate
+  (about every third frame; see
+  [docs/amiga-notes.md](docs/amiga-notes.md#timing-walking-and-animated-tiles-code)).
 - **The "Remastered" layer** (on by default, `--classic` turns it off):
   the NES version's quality-of-life changes on top of the Amiga game.
   Built so far: a pause/game-options menu and the Amiga command icons
   (with the game paused), save anywhere in 8 slots plus quick save and the
   inn save, fast travel between visited towns, corner assist, a full or
-  16:9 view (or the Amiga's small window), the NES button layout, and a
-  settings file, plus the item, inn and dungeon changes below: all 15
+  16:9 view (or the Amiga's small window), the NES button layout, an
+  NES-style walk ramp (no ramp with the boots), safe towns (no monsters
+  spawn inside a town), and a settings file, plus the item, inn and dungeon changes below: all 15
   NES items are in ([docs/nes-qol.md](docs/nes-qol.md)).
 - **Combat** with the Amiga rules decoded from `AM-GAME`: monsters spawn
   at the edge of the view (more and nastier as the score rises), chase
@@ -125,7 +132,7 @@ Default keys (change them in `settings.ini`, section `[keys]`):
 | Arrows / WASD | d-pad, left stick | walk (8 directions) |
 | Space / Left Ctrl | A | attack: strike the first monster up to 2 tiles in front |
 | Return / Tab | B | command menu (talk, examine, inventory, drop, take, use, give, game options) |
-| Esc / P | Start | pause: resume, save, load, fast travel, settings, quit |
+| Esc / P | Start | pause: resume, save, load, fast travel, settings, quit to main menu, quit |
 | F5 / F9 | | quick save / quick load |
 | F11 | | fullscreen |
 | F12 | | save a PNG screenshot (`tol-NNN.png`) |
@@ -133,6 +140,12 @@ Default keys (change them in `settings.ini`, section `[keys]`):
 
 In menus: Up/Down choose, Left/Right change a setting, Return/Space (A)
 select, Esc (B) go back.
+
+`tol` opens on the main menu. Any option that places you or runs moves
+(`--load`, `--pos`, `--inside`, `--area`, `--travel`, `--do`, `--walk`,
+`--route`, `--frames`, `--menu`, `--autofight`, `--free`, `--give`,
+`--score`, `--health`, `--screenshot`) starts the game at once instead.
+`--menu title` or `--menu newgame` with `--screenshot` shows the menu.
 
 ```text
 tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--show-collision]

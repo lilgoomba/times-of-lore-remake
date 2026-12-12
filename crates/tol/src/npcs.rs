@@ -11,8 +11,11 @@ use tol_amiga::objects::{Line, Objects, Offer, Talk};
 pub const INNKEEPER: u8 = 1;
 /// Talk reach (`$B33C`): centres within 4 tiles, same building and layer.
 pub const TALK_REACH: i64 = 4;
-/// Ticks between steps of a wandering person.
-const WANDER_TICKS: u64 = 25;
+/// Main-loop updates between steps of a wandering person.
+const WANDER_UPDATES: u64 = 8;
+/// The Amiga moves and animates a quarter of the 72 people each update
+/// (`$3082`: 18 slots), so each person every 4 updates.
+const PEOPLE_PER_PASS: u64 = 4;
 /// How far from home a person wanders, in tiles.
 const WANDER_RANGE: i64 = 3;
 
@@ -29,6 +32,9 @@ pub struct Person {
     pub building: i16,
     pub gone: bool,
     pub frame: u8,
+    /// AI state (`$1165C`): 0, 1 (fighting) and 4 (walking) animate
+    /// (`$3958`); 2 (standing) and 3 do not.
+    pub state: i16,
 }
 
 impl Person {
@@ -48,6 +54,8 @@ pub struct People {
     pub list: Vec<Person>,
     pub names: Vec<String>,
     pub kind_cells: Vec<[u16; 4]>,
+    /// Animation frames per kind (`$2D80`); empty = guess from the cells.
+    pub kind_frames: Vec<u8>,
     /// Keywords the player has learned (`$12842`).
     pub keywords: Vec<String>,
 }
@@ -127,10 +135,12 @@ impl People {
                     building: n.building,
                     gone: false,
                     frame: 0,
+                    state: n.state,
                 })
                 .collect(),
             names: o.names.clone(),
             kind_cells: o.kind_cells.clone(),
+            kind_frames: o.kind_frames.clone(),
             keywords: Vec::new(),
         }
     }
@@ -149,6 +159,9 @@ impl People {
             return (0, 1);
         };
         let base = c[(p.dir & 3) as usize] as usize;
+        if let Some(&n) = self.kind_frames.get(p.kind as usize) {
+            return (base, (n as usize).max(1));
+        }
         let distinct = c.iter().collect::<BTreeSet<_>>().len();
         if distinct > 1 {
             return (base, 4);
@@ -181,21 +194,33 @@ impl People {
         self.list.iter().position(|p| p.slot == slot)
     }
 
-    /// Slow wandering near home for everyone but innkeepers.
+    /// One main-loop update (`$3082`). A quarter of the people are seen
+    /// to each update: those in an animating state step their frame,
+    /// wrapping at the kind's frame count (`$3958`). Everyone but the
+    /// innkeepers also wanders slowly near home (a stand-in for the
+    /// schedules, docs/npcs.md), stepping a frame per step.
     /// `open(x, y)` says whether a 3x3 body can stand with its top-left
     /// at (x, y).
     pub fn update(
         &mut self,
-        tick: u64,
+        update: u64,
         rand: &mut impl FnMut() -> u16,
         open: impl Fn(&Person, i64, i64) -> bool,
     ) {
-        if tick % WANDER_TICKS != 0 {
+        for q in self.list.iter_mut() {
+            if !q.gone
+                && (q.slot as u64) % PEOPLE_PER_PASS == update % PEOPLE_PER_PASS
+                && matches!(q.state, 0 | 1 | 4)
+            {
+                q.frame = q.frame.wrapping_add(1);
+            }
+        }
+        if update % WANDER_UPDATES != 0 {
             return;
         }
         for i in 0..self.list.len() {
             let p = self.list[i];
-            if p.gone || p.kind == INNKEEPER {
+            if p.gone || p.kind == INNKEEPER || matches!(p.state, 0 | 1) {
                 continue;
             }
             let r = rand();
@@ -217,7 +242,9 @@ impl People {
             if open(&p, nx, ny) {
                 q.x = nx;
                 q.y = ny;
-                q.frame = q.frame.wrapping_add(1);
+                if q.state != 4 {
+                    q.frame = q.frame.wrapping_add(1);
+                }
             }
         }
     }

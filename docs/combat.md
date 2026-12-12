@@ -18,7 +18,19 @@ from the game files are in the repository.
 
 ## Frame schedule
 
-`$16BA` runs every tick. It increments the counter `$27EC` and then
+In this document a **tick** is one pass of the main loop (`$56EC`),
+not one 50 Hz video frame. Each pass waits for the next frame
+(`$BC6` polls the flag `$896` that the copper interrupt sets every
+frame), then redraws the 176x96 map window column by column with
+`movep` (`$6E3E`, about 1830 cycles a line, so about 1.2 frames on
+its own) before the sprites, the panel and the logic. A pass
+therefore takes 2-3 frames; `tol` uses 3 (`game::UPDATE_TICKS`,
+16.7 passes per second), which matches how slowly the original
+scrolls. Before checkpoint "playtest fixes", `tol` ran one pass per
+50 Hz tick, so monsters, missiles and the clock ran about 3 times
+too fast.
+
+`$16BA` runs every pass. It increments the counter `$27EC` and then
 does the following **[code]**:
 
 - **`counter & 3 == 0`:** timers (`$2610`), NPC objects and scripts.
@@ -181,6 +193,18 @@ appear from level 1 to 4.
 
 ### Spawner `$4ABE` (every 4 ticks) [code]
 
+There is no town rule as such: outdoors, the player and the monsters
+use the same table, and the flag `$111F4` (step 3) is set only by
+the tower-top teleport (area type `$FE`). Towns are safe only by the
+region numbers: in region 0 (Eralan), by day about 87% of the tries
+make a townsperson and very few a monster, but at night step 4.1
+sends 48 of 256 tries down the normal path, so monsters come into the
+towns at night and then stay, chasing the player. The Remastered
+setting **Safe towns** (`safe_towns`, default on, off in Classic)
+keeps them out: inside a town's area (`travel::town_at`) only kind 12
+(townsfolk) may spawn. Monsters already chasing the player can still
+follow them in.
+
 The view origin is the player's centre tile − (11, 6).
 
 1. **Despawn:** a monster whose top-left corner is outside x in
@@ -257,7 +281,9 @@ is not 0. `dx` and `dy` are its centre minus the player's centre.
    3. If `dx > 0`, face left: bump, step, or else try right. If
       `dx < 0`, face right: bump or step. If `dx == 0`, stand.
 
-   A step is 1 tile, so monsters move at 2 px per tick. A bump hits
+   A step is 1 tile, so monsters move at 2 px per pass (about
+   33 px a second). `tol` eases each step over the 12 frames until
+   the next one. A bump hits
    the player for −3 health. A slime (type 5) is removed after it
    bumps.
 4. **Animation:** the frame counter goes up each update and wraps at

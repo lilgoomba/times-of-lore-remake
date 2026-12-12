@@ -180,3 +180,26 @@ fn story_code_from_am_game() {
     let out = m.run(s.exit, [0; 8], &[]);
     assert!(out.error.is_none(), "{out:?}");
 }
+
+#[test]
+fn tile_animation_and_frames_from_am_game() {
+    use tol_amiga::program::CODE_START;
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
+    let data = decompress(src.read("ALLDATA.CRN").expect("ALLDATA")).expect("decompress");
+    let a = tol_amiga::maps::tile_animation(&prog[CODE_START..], &data).unwrap();
+    assert_eq!(a.first, 0xA0);
+    assert_eq!(a.frames.len(), 8);
+    assert_eq!(a.frames[0].len(), 32);
+    assert_eq!(a.sources.len(), 128);
+    // The frames differ (the water and fire move).
+    assert_ne!(a.frames[0], a.frames[1]);
+    let o = tol_amiga::objects::Objects::from_program(&prog).unwrap();
+    assert_eq!(o.kind_frames.len(), 32);
+    assert_eq!(o.kind_frames[1], 5, "the innkeeper has five frames");
+    // The ending pictures carry ST palettes: white is full white.
+    let raw = src.read("AMER_END.DAT").expect("AMER_END.DAT");
+    let (_, streams) = tol_amiga::bytekiller::split_streams(raw);
+    let p = tol_amiga::graphics::decode_picture(&streams[0].data, 128).unwrap();
+    assert!(p.palette.contains(&[255, 255, 255]));
+}

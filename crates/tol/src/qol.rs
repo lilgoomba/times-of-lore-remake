@@ -36,9 +36,11 @@ pub fn parse_page(s: &str) -> Result<Page, String> {
         "travel" => Page::Travel,
         "settings" => Page::Settings,
         "inn" => Page::Inn,
+        "title" => Page::Title,
+        "newgame" => Page::NewGame,
         _ => {
             return Err(format!(
-                "unknown menu {s:?} (command, pause, save, load, travel, settings, inn)"
+                "unknown menu {s:?} (command, pause, save, load, travel, settings, inn, title, newgame)"
             ))
         }
     })
@@ -158,7 +160,11 @@ impl Game {
                     );
                 }
                 items.push(Item::new("Settings", Action::Open(Page::Settings)));
-                items.push(Item::new("Quit", Action::Quit));
+                items.push(
+                    Item::new("Quit to main menu", Action::ToTitle)
+                        .help("unsaved progress is lost"),
+                );
+                items.push(Item::new("Quit", Action::Quit).help("close the game"));
                 (
                     format!(
                         "Paused - {}  {}",
@@ -258,6 +264,7 @@ impl Game {
             Page::Talk(slot) => self.talk_items(slot),
             Page::Topics(slot) => self.topic_items(slot),
             Page::Reply(slot) => self.reply_items(slot),
+            Page::Title | Page::NewGame => self.title_items(page),
         }
     }
 
@@ -266,6 +273,10 @@ impl Game {
         match self.menu.nav(n) {
             Outcome::Act(a, dir) => self.act(a, dir),
             Outcome::None | Outcome::Closed => {}
+        }
+        // The main menu cannot be closed, only left by its choices.
+        if self.title && !self.menu.is_open() {
+            self.open_menu(Page::Title);
         }
     }
 
@@ -280,6 +291,7 @@ impl Game {
             }
             Action::LoadFrom(slot) => {
                 self.load_from(slot);
+                self.title = false;
                 self.menu.close();
             }
             Action::TravelTo(id) => {
@@ -305,6 +317,9 @@ impl Game {
             Action::Pick(p, n) => self.do_pick(p, n),
             Action::Say(slot, s) => self.do_say(slot, s),
             Action::Quit => self.quit = true,
+            Action::Continue => self.continue_game(),
+            Action::NewGame(c) => self.new_game(c),
+            Action::ToTitle => self.show_title(),
         }
     }
 

@@ -69,6 +69,15 @@ Each step is checked against the Amiga original running in an emulator.
   check, hostile people and guards' capture; the quest state in saves
   (older saves still load); the victory pictures; the main quest plays
   start to finish
+- [x] **Playtest fixes** (AppImage `4e1e64e`): animated water, fires and
+  torches (`$90A6`); people animate by the Amiga's frame table and
+  states (`$2D80`, `$3958`); a main menu (Continue, New game with the
+  hero choice, Load, Settings, Quit) and "Quit to main menu"; the world
+  runs at the Amiga's main-loop rate (one pass every 3 frames) and the
+  player walks its 4 pixels a pass, with an NES-style walk ramp
+  (Remastered) and double speed with the boots; no monsters spawn in
+  towns (Remastered "Safe towns"); smooth up/down walking; full-brightness
+  intro and ending pictures (ST palettes)
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next

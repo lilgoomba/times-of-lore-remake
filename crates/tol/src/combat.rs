@@ -295,6 +295,8 @@ pub struct Ctx {
     pub outdoors: bool,
     /// Whether monsters may spawn here.
     pub spawns: bool,
+    /// Inside a town with the Safe towns setting: only townsfolk spawn.
+    pub safe_town: bool,
     /// No direction held (regeneration).
     pub still: bool,
     /// Player character 0-2 (monster hit points).
@@ -441,7 +443,9 @@ impl Combat {
         ev.push(Event::PlayerHit);
     }
 
-    /// One 50 Hz tick of the combat world (`$16BA` and friends).
+    /// One pass of the Amiga main loop for the combat world (`$16BA`
+    /// and friends): the game calls it every [`crate::game::UPDATE_TICKS`]
+    /// ticks (the death timer, every tick).
     pub fn tick(&mut self, ctx: Ctx, ground: &impl Ground) -> Vec<Event> {
         let mut ev = Vec::new();
         if let Some(t) = &mut self.dead {
@@ -576,6 +580,9 @@ impl Combat {
             }
             k
         };
+        if ctx.safe_town && kind != 12 {
+            return;
+        }
         let side = self.rng.next() & 3;
         let mut dx;
         loop {
@@ -914,13 +921,17 @@ impl Combat {
 
     /// Where to draw monster `m` this tick (pixel offset of its centre
     /// from the centre tile's centre), easing its last 1-tile step over
-    /// the 4 ticks between updates.
-    pub fn draw_offset(&self, m: &Monster) -> (i64, i64) {
-        let phase = (self.counter.wrapping_sub(1) & 3) as i64; // 0 right after the update
-        let left = 3 - phase;
+    /// the 4 updates between its moves; `sub` is the tick within the
+    /// update (0 right after it, up to `per - 1`).
+    pub fn draw_offset(&self, m: &Monster, sub: i64, per: i64) -> (i64, i64) {
+        let per = per.max(1);
+        // 0 right after the update that moved it.
+        let phase = (self.counter.wrapping_sub(1) & 3) as i64 * per + sub.clamp(0, per - 1);
+        let span = 4 * per;
+        let left = span - 1 - phase;
         (
-            (m.prev.0 - m.x) * 8 * left / 4,
-            (m.prev.1 - m.y) * 8 * left / 4,
+            (m.prev.0 - m.x) * 8 * left / span,
+            (m.prev.1 - m.y) * 8 * left / span,
         )
     }
 }
@@ -972,6 +983,7 @@ mod tests {
             player: p,
             outdoors: true,
             spawns: false,
+            safe_town: false,
             still: false,
             character: 0,
         }

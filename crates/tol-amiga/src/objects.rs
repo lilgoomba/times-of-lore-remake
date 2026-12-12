@@ -31,7 +31,7 @@ fn be16(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
 }
 
-fn be32(d: &[u8], o: usize) -> Option<usize> {
+pub(crate) fn be32(d: &[u8], o: usize) -> Option<usize> {
     Some(u32::from_be_bytes([*d.get(o)?, *d.get(o + 1)?, *d.get(o + 2)?, *d.get(o + 3)?]) as usize)
 }
 
@@ -56,7 +56,7 @@ fn find_all(code: &[u8], pat: &str) -> Vec<usize> {
         .collect()
 }
 
-fn find(code: &[u8], pat: &str) -> Option<usize> {
+pub(crate) fn find(code: &[u8], pat: &str) -> Option<usize> {
     find_all(code, pat).into_iter().next()
 }
 
@@ -182,6 +182,9 @@ pub struct Objects {
     pub npcs: Vec<NpcInit>,
     /// Per kind: the base sprite cell for each of the 4 facings.
     pub kind_cells: Vec<[u16; 4]>,
+    /// Animation frames per kind (`$2D80`, used by `$3958`); empty if
+    /// the table was not found.
+    pub kind_frames: Vec<u8>,
     /// Per object slot: the name ("Person A", "Innkeeper").
     pub names: Vec<String>,
     /// Per object slot: the conversation script, if any, as the game
@@ -421,6 +424,19 @@ impl Objects {
             })
             .collect();
 
+        // Frames per kind (`$3958`): `move.b (a0,d0.w),d3; lea FRAMES(pc),a0;
+        // move.b (a0,d3.w),d3; lea FRAME,a0; addq.b #1,(a0,d0.w)`.
+        let kind_frames = find(
+            code,
+            "16 30 00 00 41 fa ?? ?? 16 30 30 00 41 f9 ?? ?? ?? ?? 52 30 00 00",
+        )
+        .and_then(|f| {
+            let d = be16(code, f + 6)? as i16 as isize;
+            let base = (f as isize + 6 + d) as usize;
+            code.get(base..base + 32).map(|t| t.to_vec())
+        })
+        .unwrap_or_default();
+
         // Names per object: `lea NAMES,a5; move.w d0,d5; add.w d5,d5 ...`.
         let nm = find(code, "4b f9 ?? ?? ?? ?? 3a 00 da 45 da 45")
             .ok_or_else(|| missing("person names"))?;
@@ -486,6 +502,7 @@ impl Objects {
             items,
             npcs,
             kind_cells,
+            kind_frames,
             names,
             talk,
             text_base: base,

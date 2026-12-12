@@ -140,8 +140,16 @@ pub struct Overworld {
     pub objects: tol_amiga::objects::Objects,
     /// The ending pictures (`AMER_END.DAT`), as RGB.
     pub endings: Vec<Frame>,
+    /// The intro pictures (`AMERICAN.GRA`), as RGB.
+    pub intro: Vec<Frame>,
     /// The 8x8 item icons (`None` = transparent).
     pub icons: Vec<[Option<[u8; 3]>; 64]>,
+    /// Animated tiles (water, fire, torches): first tile and, per frame,
+    /// the RGB image of each (`$90A6`). Empty if not found.
+    anim_first: usize,
+    anim: Vec<Vec<Rgb8x8>>,
+    /// The animation frame shown (0-7), stepped by the game.
+    pub anim_frame: std::cell::Cell<usize>,
 }
 
 impl Overworld {
@@ -216,7 +224,43 @@ impl Overworld {
             })
             .collect();
         let endings = crate::ending::load_pictures(amiga);
+        let intro = crate::ending::load_pictures_from(amiga, "AMERICAN.GRA");
+        let (anim_first, anim) = match tol_amiga::maps::tile_animation(
+            prog.get(tol_amiga::program::CODE_START..).unwrap_or(&[]),
+            &alldata,
+        ) {
+            Ok(a) => {
+                let src = rgb_tiles(&a.sources);
+                let frames = (0..a.frames.len())
+                    .map(|f| {
+                        (0..a.frames[f].len())
+                            .map(|k| {
+                                let b = a.frames[f][k];
+                                let mut px = src[(b & 0x7F) as usize];
+                                if b & 0x80 != 0 {
+                                    for r in 0..4 {
+                                        for c in 0..8 {
+                                            px.swap(r * 8 + c, (7 - r) * 8 + c);
+                                        }
+                                    }
+                                }
+                                px
+                            })
+                            .collect()
+                    })
+                    .collect();
+                (a.first as usize, frames)
+            }
+            Err(e) => {
+                eprintln!("tile animation: {e}");
+                (0, Vec::new())
+            }
+        };
         Ok(Overworld {
+            intro,
+            anim_first,
+            anim,
+            anim_frame: std::cell::Cell::new(0),
             endings,
             objects,
             icons,
@@ -350,7 +394,13 @@ impl Overworld {
 
     fn draw_tile(&self, f: &mut Frame, t: u8, x: i64, y: i64, inside: bool) {
         // Inside, tiles 64-127 come from bank B (the game swaps them in).
+        let k = (t as usize).wrapping_sub(self.anim_first);
+        let anim = self
+            .anim
+            .get(self.anim_frame.get() % self.anim.len().max(1))
+            .and_then(|fr| fr.get(k));
         let px = match t {
+            _ if anim.is_some() => anim,
             64..=127 if inside => self.tiles_b.get(t as usize - 64),
             _ => self.tiles_a.get(t as usize),
         };

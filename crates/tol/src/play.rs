@@ -621,9 +621,15 @@ impl Game {
         self.state.held = self.items.held();
         let (b, f) = self.view_key();
         // People wander.
-        let tick = self.play_ticks;
+        let update = self.amiga_update();
+        let passes = self.play_ticks / crate::game::UPDATE_TICKS;
+        if let Some(plot) = &self.plot {
+            for p in self.people.list.iter_mut() {
+                p.state = plot.m.slot8(story::adf::STATE, p.slot) as i8 as i16;
+            }
+        }
         let mut rng = self.combat.rng;
-        {
+        if update {
             let world = &self.world;
             let state = &self.state;
             let player = self.player.tile();
@@ -640,7 +646,7 @@ impl Game {
                     })
                 }) && ((x + 1 - player.0).abs() > 2 || (y + 1 - player.1).abs() > 2)
             };
-            self.people.update(tick, &mut || rng.next(), open);
+            self.people.update(passes, &mut || rng.next(), open);
         }
         self.combat.rng = rng;
         // Walk-over pickup (QoL item 10).
@@ -663,8 +669,8 @@ impl Game {
                 }
             }
         }
-        // The thrown weapon: one tile every other tick.
-        if self.items.thrown.is_some() && self.play_ticks % 2 == 0 {
+        // The thrown weapon: one tile every other pass.
+        if self.items.thrown.is_some() && update && passes % 2 == 0 {
             let rules = ThrowRules {
                 dagger_returns: self.settings.dagger_returns,
                 axe_never_sticks: self.settings.axe_never_sticks,
@@ -697,7 +703,7 @@ impl Game {
         }
         // The Lyche and the Grey Abbot drain 3 health every 4 frames from
         // anyone within 4 tiles (`$B3D8`); NES QoL item 14 halves it.
-        if self.play_ticks % 4 == 0 && self.combat.dead.is_none() {
+        if update && passes % 4 == 0 && self.combat.dead.is_none() {
             let near = self.people_near();
             if near.iter().any(|&s| DRAINERS.contains(&s)) {
                 let ev = self.combat.hazard(3);

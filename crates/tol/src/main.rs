@@ -17,6 +17,7 @@ mod romfont;
 mod save;
 mod settings;
 mod story;
+mod title;
 mod travel;
 mod world;
 
@@ -136,6 +137,29 @@ struct Args {
     inside: Option<(usize, usize)>,
     /// Commands to run before the screenshot.
     actions: Vec<String>,
+}
+
+impl Args {
+    /// Whether the command line asks for a place, a save or test moves:
+    /// then the game starts at once, without the main menu.
+    fn skips_title(&self) -> bool {
+        self.load.is_some()
+            || self.pos.is_some()
+            || self.inside.is_some()
+            || self.area.is_some()
+            || self.travel.is_some()
+            || self.menu.is_some()
+            || !self.actions.is_empty()
+            || !self.route.is_empty()
+            || self.walk != Input::default()
+            || self.frames > 0
+            || self.autofight
+            || self.free
+            || !self.give.is_empty()
+            || self.score.is_some()
+            || self.health.is_some()
+            || self.screenshot.is_some()
+    }
 }
 
 fn pair(s: &str) -> Result<(i64, i64), String> {
@@ -544,6 +568,8 @@ pub(crate) struct Game {
     pub(crate) scroll_travel: bool,
     autofight: bool,
     quit: bool,
+    /// The main menu is showing (the world waits behind it).
+    pub(crate) title: bool,
 }
 
 /// The combat rules for the current settings: Classic keeps the
@@ -626,6 +652,7 @@ impl Game {
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,
+            title: false,
         };
         g.reset_objects();
         for &ty in &args.give {
@@ -694,7 +721,9 @@ impl Game {
 
     /// Where the player is, for the soundtrack.
     pub(crate) fn place(&self) -> audio::Place {
-        if self.ending.is_some() {
+        if self.title {
+            audio::Place::Title
+        } else if self.ending.is_some() {
             audio::Place::Ending
         } else if self.state.dungeon.is_some() {
             audio::Place::Dungeon
@@ -713,6 +742,17 @@ impl Game {
         }
     }
 
+    /// Whether this tick is a pass of the Amiga main loop, when the
+    /// world moves (every [`game::UPDATE_TICKS`] ticks).
+    pub(crate) fn amiga_update(&self) -> bool {
+        self.play_ticks % game::UPDATE_TICKS == 0
+    }
+
+    /// Ticks since the last main-loop pass (for smooth drawing).
+    fn update_phase(&self) -> i64 {
+        (self.play_ticks % game::UPDATE_TICKS) as i64
+    }
+
     /// What the combat update needs to know about the player.
     fn combat_ctx(&self, still: bool) -> combat::Ctx {
         let outdoors = self.state.inside.is_none() && self.state.dungeon.is_none();
@@ -726,6 +766,10 @@ impl Game {
             player: self.player.tile(),
             outdoors,
             spawns: (outdoors || dungeon) && self.collision,
+            safe_town: self.settings.safe_towns && outdoors && {
+                let (tx, ty) = self.player.tile();
+                travel::town_at(&self.world, tx, ty).is_some()
+            },
             still,
             character: self.character,
         }
@@ -852,6 +896,9 @@ impl Game {
     }
 
     fn tick(&mut self, input: Input) {
+        if self.title {
+            return;
+        }
         if self.ending.is_some() {
             self.ending_tick();
             return;
@@ -911,8 +958,11 @@ impl Game {
                 bodies,
                 plot: self.plot.as_mut(),
             };
-            // Magic boots: the player routine runs twice a frame (`$5792`).
+            // Magic boots: the player routine runs twice a pass (`$5792`);
+            // the walk ramp (Remastered) is for walking without them.
             let steps = if self.items.boots { 2 } else { 1 };
+            self.player.pace = game::WALK_PACE;
+            self.player.ramp = self.settings.walk_ramp && !self.items.boots;
             for _ in 0..steps {
                 self.player
                     .step_assisted(input, &mut t, self.settings.corner_assist);
@@ -921,6 +971,8 @@ impl Game {
                 }
             }
         } else {
+            self.player.pace = game::WALK_PACE * 2;
+            self.player.ramp = false;
             self.player.step(input, &mut Free);
         }
         // Once no tile of the body is in the building's area, the outdoor
@@ -944,16 +996,21 @@ impl Game {
         self.tick_objects();
         self.plot_tick();
         self.update_visited();
-        let ctx = self.combat_ctx(input == Input::default());
-        let ev = self.combat.tick(
-            ctx,
-            &MonsterGround {
-                world: &self.world,
-                inside: self.state.inside,
-                dungeon: self.state.dungeon.is_some(),
-            },
-        );
-        self.combat_events(ev);
+        if self.amiga_update() {
+            self.world
+                .anim_frame
+                .set((self.play_ticks / game::UPDATE_TICKS) as usize % 8);
+            let ctx = self.combat_ctx(input == Input::default());
+            let ev = self.combat.tick(
+                ctx,
+                &MonsterGround {
+                    world: &self.world,
+                    inside: self.state.inside,
+                    dungeon: self.state.dungeon.is_some(),
+                },
+            );
+            self.combat_events(ev);
+        }
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);
             if *t == 0 {
@@ -970,6 +1027,10 @@ impl Game {
     /// The whole picture: the world (in the Amiga's small window with the
     /// classic view), the status line, the message line and any menu.
     fn draw(&mut self, f: &mut Frame) {
+        if self.title {
+            self.draw_title(f);
+            return;
+        }
         if self.ending.is_some() {
             self.draw_ending(f);
             return;
@@ -1018,7 +1079,9 @@ impl Game {
             }
         }
         for m in self.combat.monsters.iter().flatten() {
-            let (_, oy) = self.combat.draw_offset(m);
+            let (_, oy) =
+                self.combat
+                    .draw_offset(m, self.update_phase(), game::UPDATE_TICKS as i64);
             bodies.push((m.y * game::TILE_PX + 4 + oy, Body::Monster(*m)));
         }
         bodies.sort_by_key(|b| b.0);
@@ -1027,7 +1090,9 @@ impl Game {
                 Body::Player => self.draw_player(f, cx, cy),
                 Body::Person(i) => self.draw_person(f, i, cx, cy),
                 Body::Monster(m) => {
-                    let (ox, oy) = self.combat.draw_offset(&m);
+                    let (ox, oy) =
+                        self.combat
+                            .draw_offset(&m, self.update_phase(), game::UPDATE_TICKS as i64);
                     if let Some(s) = self.world.cells.get(m.cell()) {
                         let mx = m.x * game::TILE_PX + 4 + ox;
                         let bottom = (m.y + 2) * game::TILE_PX + oy;
@@ -1045,8 +1110,10 @@ impl Game {
 
     fn draw_player(&self, f: &mut Frame, cx: i64, cy: i64) {
         let p = self.player;
-        let (_, ty) = p.tile();
-        let body_bottom = (ty + 2) * game::TILE_PX;
+        // The feet follow the body centre pixel by pixel (snapping them
+        // to the tile row made up/down walking judder against the
+        // smoothly scrolling camera).
+        let body_bottom = p.y + 12;
         // Dead: remains, then the gravestone ($58F4); struck: the star.
         let special = if let Some(t) = self.combat.dead {
             Some(combat::DEATH_CELL + ((t / combat::DEATH_FRAME_TICKS) as usize).min(3))
@@ -1169,7 +1236,7 @@ impl Game {
 /// cycles facing down (0-3), up (4-7), right (8-11) and left (12-15), then
 /// four attack poses (16-19). Read off the sprite sheet, not from code.
 fn sprite_cell(f: Facing, walk: u32) -> (usize, bool) {
-    let step = (walk / 5) as usize % 4;
+    let step = (walk / game::WALK_FRAME_PX) as usize % 4;
     match f {
         Facing::Down => (step, false),
         Facing::Up => (4 + step, false),
@@ -1402,7 +1469,12 @@ fn main() -> ExitCode {
                     None => {}
                 }
                 if let Some(p) = args.menu {
-                    if matches!(p, Page::Pause | Page::Command) {
+                    if p == Page::Title {
+                        g.show_title();
+                    } else if p == Page::NewGame {
+                        g.show_title();
+                        g.open_menu(p);
+                    } else if matches!(p, Page::Pause | Page::Command) {
                         g.open_menu(p);
                     } else {
                         g.open_menu(Page::Pause);
@@ -1443,6 +1515,11 @@ fn main() -> ExitCode {
             volume: settings.music_volume,
         },
     );
+    if let Some(g) = &mut game {
+        if !args.skips_title() {
+            g.show_title();
+        }
+    }
     match run_window(game, &messages, &settings, music, args.song) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -1998,6 +2075,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// With the real game files: the water and fire tiles animate, the
+    /// walk is the Amiga's 4 pixels a pass (with the ramp), and with
+    /// Safe towns no monster appears in Eralan, even at night.
+    #[test]
+    fn cadence_animation_and_safe_towns_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        let (tx, ty) = g.player.tile();
+        let animated = (-40..40)
+            .flat_map(|dy| (-40..40).map(move |dx| (tx + dx, ty + dy)))
+            .filter(|&(x, y)| {
+                g.world
+                    .tile(x, y, None)
+                    .is_some_and(|t| (0xA0..0xC0).contains(&t))
+            })
+            .count();
+        assert!(animated > 0, "animated tiles near the start");
+        let f0 = g.world.anim_frame.get();
+        for _ in 0..game::UPDATE_TICKS {
+            g.tick(Input::default());
+        }
+        assert_ne!(g.world.anim_frame.get(), f0, "the tiles animate");
+        // One second of walking: the ramp starts at half of 200/3 px/s.
+        let start = g.player;
+        let walked = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .map(|&(dx, dy)| {
+                g.player = start;
+                for _ in 0..50 {
+                    g.tick(Input { dx, dy });
+                }
+                g.tick(Input::default());
+                (g.player.x - start.x).abs() + (g.player.y - start.y).abs()
+            })
+            .max()
+            .unwrap();
+        eprintln!("walked {walked}");
+        assert!(
+            (45..=60).contains(&walked),
+            "walked {walked} px in a second"
+        );
+        // Safe towns: nothing but townsfolk spawns in Eralan.
+        g.player = start;
+        let mut folk = 0;
+        for i in 0..60_000 {
+            if i == 30_000 {
+                g.combat.clock = combat::HOUR_TICKS * 12;
+            }
+            g.tick(Input::default());
+            assert!(
+                g.combat.monsters.iter().flatten().all(|m| m.kind == 12),
+                "a monster spawned in town"
+            );
+            folk += g.combat.monsters.iter().flatten().count();
+        }
+        assert!(folk > 0, "townsfolk still come");
+        // The Amiga rule (Safe towns off): monsters do come at night.
+        g.settings.safe_towns = false;
+        let mut beasts = 0;
+        for _ in 0..30_000 {
+            g.tick(Input::default());
+            beasts += g
+                .combat
+                .monsters
+                .iter()
+                .flatten()
+                .filter(|m| m.kind != 12)
+                .count();
+        }
+        eprintln!("folk {folk} beasts {beasts} hour {}", g.combat.hour());
+        assert!(beasts > 0, "the Amiga lets monsters into towns");
+    }
+
+    /// With the real game files: the main menu holds the world, cannot
+    /// be closed, starts a new game with the chosen hero, and the pause
+    /// menu leads back to it.
+    #[test]
+    fn main_menu_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        assert!(!Args::default().skips_title());
+        assert!(parse_args(&argv("--load 1")).unwrap().unwrap().skips_title());
+        assert!(parse_args(&argv("--do talk")).unwrap().unwrap().skips_title());
+        g.show_title();
+        assert_eq!(g.place(), audio::Place::Title);
+        g.tick(Input { dx: 1, dy: 0 });
+        assert_eq!(g.play_ticks, 0, "the world waits");
+        g.menu_nav(Nav::Back);
+        assert_eq!(g.menu.top().map(|s| s.page), Some(Page::Title));
+        let cont = &g.menu.top().unwrap().items[0];
+        assert!(!cont.enabled, "no save, no Continue");
+        assert_eq!(g.menu.top().unwrap().sel, 1, "New game is chosen");
+        g.menu_nav(Nav::Confirm);
+        assert_eq!(g.menu.top().map(|s| s.page), Some(Page::NewGame));
+        g.menu_nav(Nav::Down);
+        g.menu_nav(Nav::Confirm);
+        assert!(!g.title && !g.menu.is_open());
+        assert_eq!(g.character, 1, "the Valkyrie");
+        g.tick(Input::default());
+        assert_eq!(g.play_ticks, 1);
+        g.open_menu(Page::Pause);
+        let items = &g.menu.top().unwrap().items;
+        let i = items.iter().position(|i| i.action == menu::Action::ToTitle).unwrap();
+        assert_eq!(items[i + 1].action, menu::Action::Quit, "above Quit");
+        for _ in 0..i {
+            g.menu_nav(Nav::Down);
+        }
+        g.menu_nav(Nav::Confirm);
+        assert!(g.title);
+    }
+
     #[test]
     fn items_people_and_dungeons_with_amiga_files() {
         let Some(path) = std::env::var_os("TOL_AMIGA") else {
@@ -2089,8 +2291,8 @@ mod tests {
     #[test]
     fn sprite_cells_cycle() {
         assert_eq!(sprite_cell(Facing::Down, 0), (0, false));
-        assert_eq!(sprite_cell(Facing::Right, 6), (9, false));
-        assert_eq!(sprite_cell(Facing::Left, 19), (15, false));
-        assert_eq!(sprite_cell(Facing::Up, 20), (4, false));
+        assert_eq!(sprite_cell(Facing::Right, 7), (9, false));
+        assert_eq!(sprite_cell(Facing::Left, 23), (15, false));
+        assert_eq!(sprite_cell(Facing::Up, 24), (4, false));
     }
 }

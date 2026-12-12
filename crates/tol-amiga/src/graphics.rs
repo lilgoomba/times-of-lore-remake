@@ -122,9 +122,15 @@ pub fn decode_picture(chunk: &[u8], header_len: usize) -> Result<Picture, String
     }
     let mut palette = [[0u8; 3]; 16];
     if header_len >= 4 + 32 {
-        for (i, p) in palette.iter_mut().enumerate() {
-            let o = 4 + 2 * i;
-            *p = amiga_rgb(u16::from_be_bytes([chunk[o], chunk[o + 1]]));
+        let words: Vec<u16> = (0..16)
+            .map(|i| u16::from_be_bytes([chunk[4 + 2 * i], chunk[5 + 2 * i]]))
+            .collect();
+        // The pictures carry Atari ST palettes (3 bits per gun, every
+        // nibble 0-7); the game expands them like the in-game palette
+        // (`c -> 2c+1`), so white is `$FFF`, not `$777`.
+        let st = words.iter().all(|w| w & 0x888 == 0);
+        for (p, &w) in palette.iter_mut().zip(&words) {
+            *p = amiga_rgb(if st { st_to_amiga_colour(w) } else { w });
         }
     }
     let bm = &chunk[header_len..header_len + PICTURE_BITMAP];

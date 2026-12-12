@@ -508,3 +508,81 @@ mod tests {
         assert_eq!(world_tile_index(&d, 1, 2).unwrap(), 11);
     }
 }
+
+/// The animated map tiles (water, fire, torches): every main-loop pass
+/// `AM-GAME` (`$90A6`) steps a frame counter through 8 frames and
+/// copies, for each of 32 tiles of bank A starting at tile `first`, a
+/// source tile chosen by that frame's table byte (bit 7: upside down).
+#[derive(Debug, Clone)]
+pub struct TileAnimation {
+    /// First animated tile of bank A (`lea $1400(a1),a1`: tile 160).
+    pub first: u8,
+    /// Per frame, the source tile byte for each animated tile.
+    pub frames: Vec<Vec<u8>>,
+    /// The source tiles, as decoded 8x8 images.
+    pub sources: Vec<IndexedImage>,
+}
+
+impl TileAnimation {
+    /// The image of animated tile `first + k` in `frame`.
+    pub fn tile(&self, frame: usize, k: usize) -> Option<(&IndexedImage, bool)> {
+        let f = self.frames.get(frame % self.frames.len().max(1))?;
+        let b = *f.get(k)?;
+        Some((self.sources.get((b & 0x7F) as usize)?, b & 0x80 != 0))
+    }
+}
+
+/// Finds the tile animation through its code in `AM-GAME` (decompressed,
+/// from the code start) and reads its tables from `ALLDATA.CRN`.
+pub fn tile_animation(code: &[u8], data: &[u8]) -> Result<TileAnimation, String> {
+    use crate::objects::{be32, find};
+    let missing = |w: &str| format!("AM-GAME: tile animation {w} not found");
+    // `addq.w #2,d0; andi.w #$e,d0; move.w d0,CNT; lsl.w #4,d0;
+    // movea.l TABLE,a0; adda.w d0,a0; movea.l TILES,a1; lea FIRST(a1),a1;
+    // lea $2000(a1),a2; lea $2000(a2),a3; moveq #COUNT-1,d0`
+    let r = find(
+        code,
+        "54 40 02 40 00 0e 33 c0 ?? ?? ?? ?? e9 48 20 79 ?? ?? ?? ?? d0 c0 22 79 ?? ?? ?? ?? 43 e9 ?? ?? 45 e9 20 00 47 ea 20 00 70",
+    )
+    .ok_or_else(|| missing("routine"))?;
+    let table_var = be32(code, r + 16).ok_or_else(|| missing("table"))?;
+    let first = (u16::from_be_bytes([code[r + 30], code[r + 31]]) as usize / MAP_TILE_BYTES) as u8;
+    let count = code[r + 41] as usize + 1;
+    // The source tiles: `movea.l SOURCES,a4` a little further on.
+    let s =
+        find(&code[r..(r + 0x60).min(code.len())], "28 79").ok_or_else(|| missing("sources"))?;
+    let src_var = be32(code, r + s + 2).ok_or_else(|| missing("sources"))?;
+    // The start-up code hands out both pointers from the map header:
+    // `move.l d0,HDR; addi.l #A,d0; move.l d0,X; addi.l #B,d0;
+    // move.l d0,TABLE; addi.l #C,d0; move.l d0,SOURCES`.
+    let t = table_var as u32;
+    let u = src_var as u32;
+    let pat = format!(
+        "23 c0 ?? ?? ?? ?? 06 80 ?? ?? ?? ?? 23 c0 ?? ?? ?? ?? 06 80 ?? ?? ?? ?? 23 c0 {} 06 80 ?? ?? ?? ?? 23 c0 {}",
+        hex4(t),
+        hex4(u)
+    );
+    let c = find(code, &pat).ok_or_else(|| missing("pointers"))?;
+    let a = be32(code, c + 8).ok_or_else(|| missing("pointers"))?;
+    let b = be32(code, c + 20).ok_or_else(|| missing("pointers"))?;
+    let cc = be32(code, c + 32).ok_or_else(|| missing("pointers"))?;
+    let table = MAP_HEADER + a + b;
+    let sources = table + cc;
+    let frames = (0..8)
+        .map(|f| {
+            data.get(table + f * 32..table + f * 32 + count)
+                .map(|t| t.to_vec())
+                .ok_or("tile animation table exceeds ALLDATA.CRN".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TileAnimation {
+        first,
+        frames,
+        sources: decode_map_tiles(data, sources, 128)?,
+    })
+}
+
+fn hex4(v: u32) -> String {
+    let b = v.to_be_bytes();
+    format!("{:02x} {:02x} {:02x} {:02x}", b[0], b[1], b[2], b[3])
+}

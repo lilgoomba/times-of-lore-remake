@@ -10,8 +10,22 @@ pub const VIEW_H: usize = 200;
 
 /// Fixed update rate.
 pub const TICKS_PER_SECOND: u32 = 50;
-/// Walking speed in pixels per tick.
+/// 50 Hz ticks per pass of the Amiga main loop (`$56EC`): it waits for
+/// the next frame, then draws the 176x96 map window column by column
+/// (`$6E3E`), which takes longer than a frame, so the world (monsters,
+/// people, missiles, tile animation, the clock) moves about every third
+/// frame. See docs/amiga-notes.md.
+pub const UPDATE_TICKS: u64 = 3;
+/// Walking speed in milli-pixels per tick: the Amiga moves the player
+/// 4 pixels per main-loop pass (`$6184`), so 4/3 pixel per tick.
+pub const WALK_PACE: i64 = 4000 / UPDATE_TICKS as i64;
+/// Walking speed of [`Player::new`] (2 pixels per tick).
 pub const SPEED: i64 = 2;
+/// The walk ramp (Remastered, NES-style momentum): the first step is at
+/// half speed, full speed after this many ticks of walking.
+pub const RAMP_TICKS: u32 = 40;
+/// Pixels walked per frame of the walk cycle.
+pub const WALK_FRAME_PX: u32 = 6;
 /// The player's body is 3x3 map tiles (24x24 pixels) around the tile
 /// that contains its centre, as in `AM-GAME` (`$44D8` fills a 5x5 grid
 /// of attributes around the player; the move code tests the three
@@ -62,8 +76,17 @@ pub struct Player {
     pub x: i64,
     pub y: i64,
     pub facing: Facing,
-    /// Counts ticks while walking, for the walk animation.
+    /// Pixels walked since the player last stood still, for the walk
+    /// animation.
     pub walk: u32,
+    /// Speed in milli-pixels per tick.
+    pub pace: i64,
+    /// Whether to ramp up from half speed (NES-style momentum).
+    pub ramp: bool,
+    /// Ticks walked since the player last stood still (for the ramp).
+    pub walking: u32,
+    /// Milli-pixels carried over to the next tick.
+    carry: i64,
 }
 
 /// The attribute shared by the three tiles at (tx, ty) + k * (sx, sy),
@@ -83,6 +106,10 @@ impl Player {
             y,
             facing: Facing::Down,
             walk: 0,
+            pace: SPEED * 1000,
+            ramp: false,
+            walking: 0,
+            carry: 0,
         }
     }
 
@@ -127,13 +154,36 @@ impl Player {
         true
     }
 
+    /// Pixels to move this tick: the pace (ramped up from half speed
+    /// with [`Player::ramp`]) plus what was carried over.
+    fn pixels(&mut self) -> i64 {
+        let pace = if self.ramp {
+            let w = self.walking.min(RAMP_TICKS) as i64;
+            self.pace * (RAMP_TICKS as i64 + w) / (2 * RAMP_TICKS as i64)
+        } else {
+            self.pace
+        };
+        self.walking = self.walking.saturating_add(1);
+        self.carry += pace;
+        let px = self.carry / 1000;
+        self.carry %= 1000;
+        px
+    }
+
+    /// Stands still: the walk cycle and the ramp start again.
+    pub fn stop(&mut self) {
+        self.walk = 0;
+        self.walking = 0;
+        self.carry = 0;
+    }
+
     /// One tick of movement, each axis separately. Returns true if the
-    /// player moved.
+    /// player moved (or is walking but moves no whole pixel this tick).
     pub fn step(&mut self, input: Input, t: &mut impl Terrain) -> bool {
         let dx = input.dx.signum() as i64;
         let dy = input.dy.signum() as i64;
         if dx == 0 && dy == 0 {
-            self.walk = 0;
+            self.stop();
             return false;
         }
         self.facing = if dx < 0 {
@@ -145,21 +195,25 @@ impl Player {
         } else {
             Facing::Down
         };
-        let mut moved = false;
-        for _ in 0..SPEED {
+        let px = self.pixels();
+        if px == 0 {
+            return self.walk > 0;
+        }
+        let mut moved = 0;
+        for _ in 0..px {
             if dx != 0 && self.nudge(dx, 0, t) {
-                moved = true;
+                moved += 1;
             }
             if dy != 0 && self.nudge(0, dy, t) {
-                moved = true;
+                moved += 1;
             }
         }
-        if moved {
-            self.walk = self.walk.wrapping_add(1);
+        if moved > 0 {
+            self.walk = self.walk.wrapping_add(moved);
         } else {
             self.walk = 0;
         }
-        moved
+        moved > 0
     }
 }
 
@@ -207,14 +261,14 @@ impl Player {
             } else {
                 (off.signum(), 0)
             };
-            let mut moved = false;
-            for _ in 0..SPEED {
+            let mut moved = 0;
+            for _ in 0..(self.pace / 1000).max(1) {
                 if self.nudge(sx, sy, t) {
-                    moved = true;
+                    moved += 1;
                 }
             }
-            if moved {
-                self.walk = self.walk.wrapping_add(1);
+            if moved > 0 {
+                self.walk = self.walk.wrapping_add(moved);
                 return true;
             }
         }

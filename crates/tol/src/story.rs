@@ -652,7 +652,6 @@ impl Game {
                     (1, _) => 3,
                     _ => 2,
                 };
-                p.frame = p.frame.wrapping_add(1);
             }
         }
         if let Some(a) = capture {

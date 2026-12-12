@@ -19,8 +19,13 @@ pub struct Ending {
 /// Decodes the ending pictures as RGB frames (none if the file is
 /// missing or unreadable).
 pub fn load_pictures(src: &tol_amiga::source::AmigaSource) -> Vec<Frame> {
+    load_pictures_from(src, "AMER_END.DAT")
+}
+
+/// The pictures of a picture file (`AMER_END.DAT`, `AMERICAN.GRA`), as RGB.
+pub fn load_pictures_from(src: &tol_amiga::source::AmigaSource, name: &str) -> Vec<Frame> {
     use tol_amiga::graphics::{decode_picture, PICTURE_HEADER};
-    let Ok(raw) = src.read("AMER_END.DAT") else {
+    let Ok(raw) = src.read(name) else {
         return Vec::new();
     };
     let (_, streams) = tol_amiga::bytekiller::split_streams(raw);
