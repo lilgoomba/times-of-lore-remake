@@ -17,7 +17,7 @@ use tol_amiga::story::{adf, Machine, Outcome};
 /// Byte 7 of the greeted flags: the greeting has been said.
 const GREETED_BIT: u8 = 0x80;
 /// People within this many tiles of the player count as on screen.
-const SCREEN: (i64, i64) = (12, 8);
+pub(crate) const SCREEN: (i64, i64) = (12, 8);
 /// How often a fighting person steps and strikes (ticks).
 const CHASE_TICKS: u64 = 10;
 const STRIKE_TICKS: u64 = 40;

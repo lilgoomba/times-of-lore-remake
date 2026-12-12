@@ -185,18 +185,33 @@ monster it reaches takes 1 hit point.
 - **The night:** the player is moved to the inn's bed, which is chosen
   by the innkeeper's slot.
   - The tables are `$AD9E` (innkeeper slots), `$ADA6`/`$ADB4` (bed
-    positions).
-  - Health rises by 2 a step until hour 5, then the game is saved.
-- **In `tol`:**
-  - lodging pays 10 gold, restores full health and saves to the inn
-    slot;
-  - the player stays where they are **[tol]**.
+    positions). The view is set to (bed x - 17, bed y - 5), so the
+    player's centre tile is (x - 6, y + 1), on floor 2 (`$11262`), shown
+    lying down (`$D02 = $22`), with the message at `$DC41`.
+  - The minutes are cleared, then a quarter hour at a time (`$143C`):
+    health + 2 (to 99), the schedules catch up (`$266E`, `$1E56` with
+    `$53A4` set), until hour 5.
+  - The player then steps out: view x - 4, y + 2 (`$AD74`). The leaving
+    count is set to 2000 (`$111F6`), so only an attribute-5 tile starts
+    the way out.
+- **In `tol`:** the same (`Game::sleep_in`), then the game is saved to
+  the inn slot. Without a bed for the inn (no innkeeper in the table),
+  lodging restores full health where the player stands.
 - **Boots:** lodging does **not** take the boots off on the Amiga.
   `$1122E` is part of the saved state `$111F0`–`$12886` and is only
   cleared by Drop and Give.
   - The remake's Classic rules (`boots_stay_on = off`) take them off for
     the night, as the NES QoL list describes.
   - This is a deliberate difference from the Amiga code **[tol]**.
+
+## Descriptions (`$B914`) [code]
+
+Examine on an item in the pack (`$9FBC`, item command 1 of the table at
+`$9BB6`) prints the string at `$B914 + 4 × type` (one line per type; the
+potions, scrolls, daggers and axes share one each). The tablet (type
+`$1D`) is the exception (`$9F98`): one line until bit 3 of `$11238` is
+set (it has spoken), then another. `tol_amiga::lore` reads the table; `tol` uses it for
+items in the pack and in reach on the ground.
 
 ## Monster drops (`$41DC`) [code]
 

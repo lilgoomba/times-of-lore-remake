@@ -54,30 +54,74 @@ The people table starts everyone in state 2 (standing) except a few in
 the schedule command 7 (`$20E4`), which in this build only ever sets
 4. So on the Amiga a standing person, the innkeepers included, shows
 a single frame; people animate while they fight or walk their
-schedule. `tol` does the same; people it moves with its own wandering
-step a frame per tile.
+schedule. `tol` does the same.
 
 ### Schedules [code]
 
-`$1E56` runs a script per person (pointers `$11D0C`, reset each new
-day from `$11E4C`) with the hour `$11244`. Each command byte has the
-command in the high nibble and the hour in the low nibble; a command
-waits until its hour. Commands: 1 (`$202E`, change the sprite set),
-3 and 4 (`$1F3C`, walk to a route point from `$3D72`; one extra word),
-6 = end, 7 (`$20E4`, set the state). About 20 townsfolk have
-schedules (open shop, walk to the market, go home). `tol` does not
-run them yet.
+`$1E56` runs every 4 passes (`$16BA`, `counter & 3 == 0`) and calls
+`$1E6E` for each slot with the hour `$11244 & 15` (a 16-hour day).
+
+- **Pointers:** `$11D0C` (one long per slot, 0 = no schedule). At hour 0
+  (`$266E`) they are copied again from the start table `$11E4C`, the
+  targets `$1180C` are cleared to -1, and `$117C4`/`$120CC` are
+  cleared. The WHDLoad build only resets people who are off screen and
+  not walking.
+- **Command bytes:** command in the high nibble, hour in the low nibble,
+  then an argument byte (commands 3 and 4 add a word).
+- **The loop (`$1E6E`):** only for people alive (`$112B4 != 0`) and,
+  unless catching up, not walking (state 0 waits). A command for an
+  hour gone by is skipped without running. A later hour waits. A
+  command for this hour runs, and the loop goes on until a command
+  starts a walk or command 6 (end) is reached.
+
+| Command | Handler | Effect |
+| --- | --- | --- |
+| 0, 2, 5 | `rts` | nothing |
+| 1, arg bit 7 clear | `$202E` | class = arg: kind (bits 0-4, `$116EC`), facing (bits 5-6 → `$116A4` = dir × 2), frame 0, state 2 (stand) |
+| 1, arg bit 7 set | `$208E` | place `arg & $3F`: x `$39E2`, y `$3A28`, class `$399C & $3F`; then as above |
+| 3, 4 | `$1F3C` | walk to the route point at `$3D72 + word` (8 bytes: x, y, floor at +5, building at +7): target set, state 0, frame 0, facing down. If a target is still set, the command waits. While catching up (`$1FCE`) the person is put there at once |
+| 6 | | end; the pointer stays on it |
+| 7 | `$20E4` | state = arg (only 4, wander, in this build) |
+
+- **Walking (state 0, `$30FE`):** one tile per processing (every 4
+  passes), rows first, then columns. The three tiles of the new edge
+  must be equal and passable by the table at `$337C` (attributes 0, 2,
+  5 and 8). After a step, the building is the placement holding the
+  tile, on the route point's floor if it names a building, else the
+  building's entry floor; outdoors floor 3. Blocked on screen
+  (`$11614 >= 0`), the person waits; off screen they are put at the
+  point. On arrival (`$3162`) the target is cleared, the state is 2, and
+  the schedule runs on at once if the next command is for the same hour
+  as the walk (so a route finishes even if the hour passes) or for the
+  current hour.
+- **Wandering (state 4, `$36A4`):** half-tile steps (4 pixels into
+  `$114F4`/`$1153C`) in the facing direction while the edge ahead is all
+  attribute 0 and the step count `$119BC` lasts. Otherwise a new count
+  of 7-15 and one of the three other directions (tables at `$379E`,
+  `$382E` and their siblings), up to 5 tries per processing.
+- **Catching up (`$53A4`):** at the start of a game (`$56F8`) and for
+  each quarter hour of a night at the inn (`$AD46`), the schedules run
+  with walks done at once.
+- 19 slots have schedules: 7, 8, 9, 11, 15, 19, 21, 22, 23, 28, 29, 34,
+  38, 43, 44, 46, 47, 48 and 53.
+
+`tol` runs all of this (`tol_amiga::schedules` reads the scripts, route
+points and places; `crates/tol/src/npcs.rs` runs them). Differences:
+
+- wanderers stay within 12 tiles of where they started wandering (the
+  Amiga has no limit) **[tol]**;
+- people walking or wandering are also blocked by the player's body;
+- a loaded game starts the schedules over and catches up to its hour,
+  since the pointers are not in the save.
 
 Names are in the pointer table `$B6E8`, one per object slot.
 
-## Movement [guess]
+## Movement [code]
 
-The people's AI (`$36A4`/`$36FE`, state `$1165C`) and the time-of-day
-scripts (`$1E56`) are not decoded. In `tol`:
-
-- people wander slowly within 3 tiles of where they were placed;
-- innkeepers stay behind their counters;
-- people block the player.
+Standing people (state 2) stay put: the innkeepers behind their
+counters, the townsfolk at their posts. People move only along their
+schedules (above) or when they fight (`$339C`, see
+[combat.md](combat.md)). People block the player.
 
 ## Talking [code]
 
@@ -118,8 +162,42 @@ learned from the lines (`$B108`) and forgotten by questions (`$B0D8`).
   by answering yes) and the magic axe (95).
 
 **Innkeepers:** their menu adds "Ask for lodging" and "Buy provisions"
-(10 gold each, see [items.md](items.md#lodging-ac6a-code)). Rumours
-(`$DD0D`…) are not built yet.
+(10 gold each, see [items.md](items.md#lodging-ac6a-code)).
+
+## Rumours [code]
+
+"Ask" with keyword 0 (`$A762`) asks for the news. The player's
+question is at `$DF60`, and `$A8B6` answers:
+
+- `$4E2A` finds the region: the high bytes of the view's top-left
+  (`$111FA`, `$111FC`, so 256-tile squares, 8 per row) index the
+  table at `$4E42`, which gives a region number or -1;
+- a random rumour number 0-7 is drawn. If its bit is set in the
+  region's mask (`$A8F2`), the rumour is told: eight lines, offsets
+  from the text base at `$A902` (the first at `$DD0D`), hinting at the
+  places of the quest and the magic items;
+- the innkeepers (`$AD9E`: slots 6, 30, 27, 45, 41, 17, 25) draw again
+  until one hits, so they always have news. Anyone else gives one of
+  the two "no news" replies (`$BB60`, `$A828`) on a miss. Outside any
+  region, nobody has news.
+
+`tol` adds "Ask for news" to the conversation menu of everyone with a
+conversation record and of the innkeepers, and follows the same rules
+(`tol_amiga::lore`).
+
+## Examine [tol]
+
+The Amiga's Examine (`$9FBC`) describes items in the pack (see
+[items.md](items.md#descriptions-b914-code)). `tol` also lets the
+player examine items in reach on the ground, the people nearby and the
+surroundings:
+
+- **people:** their name, what they are doing (walking their schedule,
+  wandering, keeping the inn, fighting) and what they sell, from the
+  people table and the conversation records;
+- **surroundings:** the town (or "the wilds"), the time of day as the
+  game announces it (`$26FE`: three messages, from hours 3, 7 and 13)
+  and what lies about.
 
 ## The Lyche and the Grey Abbot [code]
 

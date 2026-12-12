@@ -141,8 +141,12 @@ impl Player {
                 return false;
             };
             let ok = match Attr::from_value(a) {
-                Attr::Open | Attr::Exit => true,
+                Attr::Open => true,
                 Attr::Blocked => false,
+                Attr::Exit => {
+                    t.trigger(Attr::Exit, ex, ey);
+                    true
+                }
                 a @ (Attr::Door | Attr::StairsUp | Attr::StairsDown) => t.trigger(a, ex, ey),
             };
             if !ok {

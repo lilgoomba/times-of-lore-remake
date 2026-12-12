@@ -344,13 +344,84 @@ impl Game {
         if !self.pay_lodging() {
             return;
         }
-        self.combat.set_health(crate::combat::MAX_HEALTH);
+        let rested = match self.bed() {
+            Some(bed) => {
+                self.sleep_in(bed);
+                "You sleep in the inn's bed until morning. The game is saved at the inn."
+            }
+            None => {
+                self.combat.set_health(crate::combat::MAX_HEALTH);
+                "You rest for the night. The game is saved at the inn."
+            }
+        };
         match self.write_slot(Slot::Inn) {
-            Ok(()) => self
-                .state
-                .say("You rest for the night. The game is saved at the inn."),
+            Ok(()) => self.state.say(rested),
             Err(e) => self.state.say(format!("Could not save: {e}")),
         }
+    }
+
+    /// The bed of the innkeeper in reach, else of the inn the player is in.
+    fn bed(&self) -> Option<tol_amiga::lore::Bed> {
+        let beds = &self.world.lore.beds;
+        if let Some(slot) = self.innkeeper_near() {
+            if let Some(b) = beds.iter().find(|b| b.innkeeper as usize == slot) {
+                return Some(*b);
+            }
+        }
+        let here = self.state.inside?.placement;
+        beds.iter()
+            .find(|b| {
+                let (x, y) = b.sleep();
+                self.world.placement_at(x, y) == Some(here)
+            })
+            .copied()
+    }
+
+    /// The night at the inn (`$AC6A`): into bed, then a quarter hour at a
+    /// time until hour 5, healing 2 each (to 99), the people catching up
+    /// with their schedules (`$1E56` with `$53A4` set); then out of bed.
+    pub(crate) fn sleep_in(&mut self, bed: tol_amiga::lore::Bed) {
+        use crate::combat::{HOUR_TICKS, MAX_HEALTH};
+        let quarter = HOUR_TICKS / 4;
+        self.combat.clock -= self.combat.clock % HOUR_TICKS;
+        let ground_people = |g: &mut Game, hour: u8| {
+            let ground = crate::play::PeopleGround {
+                world: &g.world,
+                view: g.view_key(),
+                player: g.player.tile(),
+            };
+            let mut people = std::mem::take(&mut g.people);
+            people.run_schedules(hour, true, &ground);
+            g.people = people;
+        };
+        loop {
+            self.combat.clock += quarter;
+            let h = self.combat.health();
+            self.combat.set_health((h + 2).min(MAX_HEALTH));
+            let hour = self.combat.hour() as u8;
+            ground_people(self, hour);
+            if hour == 5 {
+                break;
+            }
+        }
+        self.people_to_plot();
+        let (wx, wy) = bed.wake();
+        self.player.x = wx * crate::game::TILE_PX + crate::game::TILE_PX / 2;
+        self.player.y = wy * crate::game::TILE_PX + crate::game::TILE_PX / 2;
+        self.player.facing = crate::game::Facing::Down;
+        self.player.stop();
+        if let Some(i) = self.world.placement_at(wx, wy) {
+            // `$AC6A` puts the player on floor 2 of the inn.
+            let layer = 2usize ^ 3;
+            self.state.inside = Some(Inside {
+                placement: i,
+                layer: layer.min(self.world.layers(i).saturating_sub(1)),
+            });
+        }
+        if let Some((_, c)) = self.state.exit.as_mut() {
+            *c = crate::BED_EXIT_PX;
+        }
+        self.state.dialogue = None;
     }
 
     pub(crate) fn snapshot(&self) -> SaveGame {
@@ -470,6 +541,7 @@ impl Game {
         self.hunger = g.hunger.unwrap_or(crate::HUNGER_START);
         self.restore_plot(g);
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
+        self.people_catch_up();
         self.state.dialogue = None;
     }
 

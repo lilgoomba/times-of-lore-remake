@@ -102,6 +102,21 @@ impl Game {
                 "Give what?",
                 self.items.pack.iter().map(|&s| item(s)).collect(),
             ),
+            Pick::Examine => {
+                let mut v: Vec<Item> = self.items.pack.iter().map(|&s| item(s)).collect();
+                v.extend(self.reachable_items().into_iter().map(item));
+                v.extend(self.people_near().into_iter().map(|slot| {
+                    Item::new(
+                        self.people.name(slot),
+                        Action::Pick(pick, crate::menu::EXAMINE_PERSON + slot),
+                    )
+                }));
+                v.push(Item::new(
+                    "Surroundings",
+                    Action::Pick(pick, crate::menu::EXAMINE_PLACE),
+                ));
+                ("Examine what?", v)
+            }
             Pick::GiveTo(_) | Pick::Talk => (
                 if pick == Pick::Talk {
                     "Who do you want to speak to?"
@@ -152,6 +167,10 @@ impl Game {
         }
         if !self.people.topics(mem, slot).is_empty() {
             v.push(say("Ask about...", Say::Topics));
+        }
+        // Keyword 0 of the game's "ask" (`$A762`): the news.
+        if mem.talk(slot).is_some() || self.is_innkeeper(slot) {
+            v.push(say("Ask for news", Say::News));
         }
         if let Some(o) = self.people.offer(mem, slot) {
             v.push(say(&format!("Buy {}", o.label), Say::Buy).value(format!("{} gold", o.price)));
@@ -251,10 +270,90 @@ impl Game {
             },
             Pick::GiveTo(item) => self.give(item, n),
             Pick::Talk => self.start_talk(n),
+            Pick::Examine => self.examine_one(n),
         }
     }
 
+    /// Examine (`$9FBC` for items): what is carried, lying in reach,
+    /// the people nearby and the surroundings; with only the surroundings
+    /// to look at, they are described at once.
     fn examine(&mut self) {
+        if self.items.pack.is_empty()
+            && self.reachable_items().is_empty()
+            && self.people_near().is_empty()
+        {
+            self.examine_one(crate::menu::EXAMINE_PLACE);
+        } else {
+            self.open_menu(Page::Pick(Pick::Examine));
+        }
+    }
+
+    pub(crate) fn examine_one(&mut self, n: usize) {
+        use crate::menu::{EXAMINE_PERSON, EXAMINE_PLACE};
+        let t = if n >= EXAMINE_PLACE {
+            self.describe_place()
+        } else if n >= EXAMINE_PERSON {
+            self.describe_person(n - EXAMINE_PERSON)
+        } else {
+            self.describe_item(self.items.slots[n].ty)
+        };
+        self.state.say(t);
+    }
+
+    /// An item's description (`$B914`); the tablet's changes once it has
+    /// spoken (`$9F98`).
+    pub(crate) fn describe_item(&self, ty: u8) -> String {
+        let lore = &self.world.lore;
+        let name = self.item_name(ty);
+        if base_type(ty) == items::TABLET {
+            let spoken = self.plot.as_ref().is_some_and(|p| {
+                let a = lore.tablet_flag;
+                p.m.r8(a) & 8 != 0
+            });
+            return if spoken {
+                lore.tablet.1.clone()
+            } else {
+                lore.tablet.0.clone()
+            };
+        }
+        match lore.descriptions.get(ty as usize).filter(|d| !d.is_empty()) {
+            Some(d) => d.clone(),
+            None => format!("It is the {name}."),
+        }
+    }
+
+    /// A person: their name and what they are doing, from the people
+    /// table and their schedule.
+    pub(crate) fn describe_person(&self, slot: usize) -> String {
+        let name = self.people.name(slot);
+        let Some(p) = self.people.by_slot(slot).map(|i| self.people.list[i]) else {
+            return format!("You see the {name}.");
+        };
+        let doing = if self.plot.as_ref().is_some_and(|pl| pl.fighting(slot)) {
+            "means you harm"
+        } else {
+            match p.state {
+                crate::npcs::WALKING => "is on the way somewhere",
+                crate::npcs::WANDERING => "is strolling about",
+                _ if p.kind == INNKEEPER => "keeps the inn",
+                _ => "stands here",
+            }
+        };
+        let mut t = format!("The {name} {doing}.");
+        if let Some(o) = self.people.offer(self.mem(), slot) {
+            t += &format!(" They sell {} for {} gold.", o.label, o.price);
+        }
+        t
+    }
+
+    /// The surroundings: where the player is, the time of day as the game
+    /// announces it (`$26FE`), and what lies about.
+    pub(crate) fn describe_place(&self) -> String {
+        let mut t = format!("You are in {}.", self.place_name());
+        if let Some(d) = self.world.lore.time_of_day(self.combat.hour() as u8) {
+            t += " ";
+            t += d;
+        }
         let items: Vec<String> = self
             .reachable_items()
             .iter()
@@ -265,19 +364,42 @@ impl Game {
             .iter()
             .map(|&s| self.people.name(s))
             .collect();
-        let mut parts = Vec::new();
         if !items.is_empty() {
-            parts.push(format!("on the ground: {}", items.join(", ")));
+            t += &format!(" On the ground: {}.", items.join(", "));
         }
         if !people.is_empty() {
-            parts.push(format!("nearby: {}", people.join(", ")));
+            t += &format!(" Nearby: {}.", people.join(", "));
         }
-        let m = if parts.is_empty() {
-            format!("You look around {}. Nothing of note.", self.place_name())
-        } else {
-            format!("You see {}.", parts.join("; "))
-        };
-        self.state.say(m);
+        t
+    }
+
+    /// The news (`$A8B6`): a rumour known in this part of the kingdom
+    /// (`$4E2A`, `$A8F2`) chosen at random; innkeepers always have one,
+    /// others only when the draw finds one, else one of the two "no news"
+    /// replies (`$A828`).
+    pub(crate) fn news(&mut self, slot: usize) -> String {
+        let lore = &self.world.lore;
+        let innkeeper = lore.beds.iter().any(|b| b.innkeeper as usize == slot);
+        let (tx, ty) = self.player.tile();
+        let known = lore.region(tx, ty).map_or(0, |r| lore.rumours_at(r));
+        if known != 0 {
+            loop {
+                let bit = (self.rand() & 7) as usize;
+                if known & (1 << bit) != 0 {
+                    return self.world.lore.rumours[bit].clone();
+                }
+                if !innkeeper {
+                    break;
+                }
+            }
+        }
+        let k = (self.rand() >> 2 & 1) as usize;
+        self.world
+            .lore
+            .no_news
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| "...".into())
     }
 
     fn inventory(&mut self) {
@@ -518,6 +640,10 @@ impl Game {
                 self.lodge();
                 return;
             }
+            Say::News => {
+                let t = self.news(slot);
+                self.speak(&who, &t);
+            }
             Say::Provisions => {
                 if self.items.gold < LODGING_GOLD {
                     self.state.say("You don't have enough gold.");
@@ -630,23 +756,21 @@ impl Game {
         }
         let mut rng = self.combat.rng;
         if update {
-            let world = &self.world;
-            let state = &self.state;
-            let player = self.player.tile();
-            let open = |_p: &crate::npcs::Person, x: i64, y: i64| {
-                let inside = state.inside;
-                (0..3).all(|dy| {
-                    (0..3).all(|dx| {
-                        Attr::from_value(world.attr_view(
-                            x + dx,
-                            y + dy,
-                            inside,
-                            state.dungeon.is_some(),
-                        )) == Attr::Open
-                    })
-                }) && ((x + 1 - player.0).abs() > 2 || (y + 1 - player.1).abs() > 2)
+            let hour = self.combat.hour() as u8;
+            let ground = PeopleGround {
+                world: &self.world,
+                view: self.view_key(),
+                player: self.player.tile(),
             };
-            self.people.update(passes, &mut || rng.next(), open);
+            let mut people = std::mem::take(&mut self.people);
+            people.update(passes, hour, &mut || rng.next(), &ground);
+            self.people = people;
+            if let Some(plot) = self.plot.as_mut() {
+                for p in &self.people.list {
+                    plot.m.set_slot8(story::adf::STATE, p.slot, p.state as u8);
+                    plot.m.set_slot8(story::adf::KIND, p.slot, p.kind);
+                }
+            }
         }
         self.combat.rng = rng;
         // Walk-over pickup (QoL item 10).
@@ -833,8 +957,8 @@ impl Game {
         let (base, n) = self.people.cell(&p);
         let cell = base + (p.frame as usize % n.max(1));
         if let Some(s) = self.world.cells.get(cell) {
-            let mx = (p.x + 1) * game::TILE_PX + 4;
-            let bottom = (p.y + 3) * game::TILE_PX;
+            let mx = (p.x + 1) * game::TILE_PX + 4 + p.sub.0 as i64;
+            let bottom = (p.y + 3) * game::TILE_PX + p.sub.1 as i64;
             self.world.draw_sprite(
                 f,
                 s,
@@ -911,6 +1035,52 @@ pub fn wrap(t: &str, cols: usize) -> Vec<String> {
         out.push(line);
     }
     out
+}
+
+/// The map as the people see it (`$398A`: their own building and floor).
+pub(crate) struct PeopleGround<'a> {
+    pub world: &'a crate::world::Overworld,
+    /// The player's building and floor ([`Game::view_key`]).
+    pub view: (i16, i16),
+    pub player: (i64, i64),
+}
+
+impl crate::npcs::Ground for PeopleGround<'_> {
+    fn attr(&self, p: &crate::npcs::Person, x: i64, y: i64) -> u8 {
+        let w = self.world;
+        let inside = (p.building >= 0)
+            .then(|| {
+                w.placements
+                    .list
+                    .iter()
+                    .position(|pl| pl.slot as i16 == p.building)
+            })
+            .flatten()
+            .map(|i| Inside {
+                placement: i,
+                layer: ((p.layer ^ 3).max(0) as usize).min(w.layers(i).saturating_sub(1)),
+            });
+        w.attr_view(x, y, inside, false)
+    }
+    fn building(&self, x: i64, y: i64) -> Option<(i16, i16)> {
+        let w = self.world;
+        let pl = &w.placements.list[w.placement_at(x, y)?];
+        Some((
+            pl.slot as i16,
+            (w.placements.entry_layer[pl.piece] ^ 3) as i16,
+        ))
+    }
+    fn visible(&self, p: &crate::npcs::Person) -> bool {
+        let (cx, cy) = p.centre();
+        p.here(self.view.0, self.view.1)
+            && (cx - self.player.0).abs() <= crate::story::SCREEN.0
+            && (cy - self.player.1).abs() <= crate::story::SCREEN.1
+    }
+    fn occupied(&self, p: &crate::npcs::Person, x: i64, y: i64) -> bool {
+        p.here(self.view.0, self.view.1)
+            && (x + 1 - self.player.0).abs() <= 2
+            && (y + 1 - self.player.1).abs() <= 2
+    }
 }
 
 #[cfg(test)]

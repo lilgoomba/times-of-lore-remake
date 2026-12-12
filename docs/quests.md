@@ -112,6 +112,7 @@ first White Key item for it, and ignores the stray write.
 
 ## Not done yet
 
-* Forgetting a keyword once its answer has run.
-* People's daily walks and schedules, rumours, hunger.
-* The inn bed teleport and the rules for leaving interiors at night.
+* Guards reacting to crimes against placed people (`$427E`, `$53BA`).
+
+Keyword forgetting, hunger, the schedules, rumours, the inn's bed and
+the exit rule are in (see [npcs.md](npcs.md) and [items.md](items.md)).

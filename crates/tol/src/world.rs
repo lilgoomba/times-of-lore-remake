@@ -138,6 +138,10 @@ pub struct Overworld {
     pub cells: Vec<Sprite>,
     /// Items, people, conversations and areas from `AM-GAME`.
     pub objects: tol_amiga::objects::Objects,
+    /// The people's daily schedules (`$1E56`).
+    pub schedules: tol_amiga::schedules::Schedules,
+    /// Rumours, item descriptions, inn beds, time-of-day messages.
+    pub lore: tol_amiga::lore::Lore,
     /// The ending pictures (`AMER_END.DAT`), as RGB.
     pub endings: Vec<Frame>,
     /// The intro pictures (`AMERICAN.GRA`), as RGB.
@@ -213,6 +217,12 @@ impl Overworld {
             });
         }
         let objects = tol_amiga::objects::Objects::from_program(&prog)?;
+        let schedules = tol_amiga::schedules::Schedules::from_program(&prog)?;
+        let lore = tol_amiga::lore::Lore::from_program(
+            &prog,
+            objects.text_base,
+            objects.item_names.len(),
+        )?;
         let icons = tol_amiga::objects::item_icons(&alldata)
             .iter()
             .map(|ic| {
@@ -263,6 +273,8 @@ impl Overworld {
             anim_frame: std::cell::Cell::new(0),
             endings,
             objects,
+            schedules,
+            lore,
             icons,
             tiles_a: rgb_tiles(&tiles.a),
             tiles_b: rgb_tiles(&tiles.b),

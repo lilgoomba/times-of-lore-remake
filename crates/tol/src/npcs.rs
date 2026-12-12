@@ -6,18 +6,48 @@
 
 use std::collections::BTreeSet;
 use tol_amiga::objects::{Line, Objects, Offer, Talk};
+use tol_amiga::schedules::{Op, Point, Schedules};
 
 /// Kind of the innkeepers (class bits 0-4 = 1).
 pub const INNKEEPER: u8 = 1;
 /// Talk reach (`$B33C`): centres within 4 tiles, same building and layer.
 pub const TALK_REACH: i64 = 4;
-/// Main-loop updates between steps of a wandering person.
-const WANDER_UPDATES: u64 = 8;
 /// The Amiga moves and animates a quarter of the 72 people each update
-/// (`$3082`: 18 slots), so each person every 4 updates.
+/// (`$3082`: 18 slots in a row), so each person every 4 updates; the
+/// schedules run every 4 updates too (`$16BA`).
 const PEOPLE_PER_PASS: u64 = 4;
-/// How far from home a person wanders, in tiles.
-const WANDER_RANGE: i64 = 3;
+const SLOTS_PER_PASS: usize = 18;
+/// How far from where they started a wandering person may stray, in
+/// tiles. The Amiga has no limit (`$36A4`); tol keeps wanderers in
+/// their part of town.
+const WANDER_RANGE: i64 = 12;
+/// Sub-tile step of a wandering person, in pixels (`$370E`).
+const WANDER_STEP: i8 = 4;
+
+/// AI states (`$1165C`).
+pub const WALKING: i16 = 0;
+pub const STANDING: i16 = 2;
+pub const WANDERING: i16 = 4;
+
+/// What the people need to know about the map.
+pub trait Ground {
+    /// Raw tile attribute at (x, y) on the person's own map (their
+    /// building and floor, or outdoors).
+    fn attr(&self, p: &Person, x: i64, y: i64) -> u8;
+    /// The building slot and its entry floor (people-table value) of a
+    /// tile, `None` outdoors.
+    fn building(&self, x: i64, y: i64) -> Option<(i16, i16)>;
+    /// On screen (`$11614` >= 0).
+    fn visible(&self, p: &Person) -> bool;
+    /// Something else stands there (the player).
+    fn occupied(&self, p: &Person, x: i64, y: i64) -> bool;
+}
+
+/// Tiles a walking person may step onto (`$337C`): open ground, doors,
+/// the leaving tiles and attribute 8.
+fn walkable(a: u8) -> bool {
+    matches!(a, 0 | 2 | 5 | 8)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Person {
@@ -32,9 +62,17 @@ pub struct Person {
     pub building: i16,
     pub gone: bool,
     pub frame: u8,
-    /// AI state (`$1165C`): 0, 1 (fighting) and 4 (walking) animate
-    /// (`$3958`); 2 (standing) and 3 do not.
+    /// AI state (`$1165C`): 0 (walking to a route point), 1 (fighting)
+    /// and 4 (wandering) animate (`$3958`); 2 (standing) and 3 do not.
     pub state: i16,
+    /// Next schedule command (`$11D0C`).
+    pub pc: usize,
+    /// Route point being walked to (`$1180C`, `$11974`, `$1192C`).
+    pub target: Option<Point>,
+    /// Steps left before a wanderer turns (`$119BC`).
+    pub steps: u8,
+    /// Pixel offset of a wanderer within its tile (`$114F4`, `$1153C`).
+    pub sub: (i8, i8),
 }
 
 impl Person {
@@ -58,6 +96,10 @@ pub struct People {
     pub kind_frames: Vec<u8>,
     /// Keywords the player has learned (`$12842`).
     pub keywords: Vec<String>,
+    /// The daily schedules (`$1E56`).
+    pub schedules: Schedules,
+    /// The hour the schedules last ran at.
+    pub hour: Option<u8>,
 }
 
 /// Where the conversation state lives: the story memory in play
@@ -136,12 +178,18 @@ impl People {
                     gone: false,
                     frame: 0,
                     state: n.state,
+                    pc: 0,
+                    target: None,
+                    steps: 0,
+                    sub: (0, 0),
                 })
                 .collect(),
             names: o.names.clone(),
             kind_cells: o.kind_cells.clone(),
             kind_frames: o.kind_frames.clone(),
             keywords: Vec::new(),
+            schedules: Schedules::default(),
+            hour: None,
         }
     }
 
@@ -194,59 +242,319 @@ impl People {
         self.list.iter().position(|p| p.slot == slot)
     }
 
-    /// One main-loop update (`$3082`). A quarter of the people are seen
-    /// to each update: those in an animating state step their frame,
-    /// wrapping at the kind's frame count (`$3958`). Everyone but the
-    /// innkeepers also wanders slowly near home (a stand-in for the
-    /// schedules, docs/npcs.md), stepping a frame per step.
-    /// `open(x, y)` says whether a 3x3 body can stand with its top-left
-    /// at (x, y).
+    /// One main-loop update. Every 4 updates the schedules run
+    /// (`$1E56`); each update a quarter of the people act (`$3082`):
+    /// walkers step toward their route point (`$30FE`), wanderers stroll
+    /// (`$36A4`), fighters animate. Standing people stay put.
     pub fn update(
         &mut self,
         update: u64,
+        hour: u8,
         rand: &mut impl FnMut() -> u16,
-        open: impl Fn(&Person, i64, i64) -> bool,
+        ground: &impl Ground,
     ) {
-        for q in self.list.iter_mut() {
-            if !q.gone
-                && (q.slot as u64) % PEOPLE_PER_PASS == update % PEOPLE_PER_PASS
-                && matches!(q.state, 0 | 1 | 4)
-            {
-                q.frame = q.frame.wrapping_add(1);
-            }
+        if update % PEOPLE_PER_PASS == 0 {
+            self.run_schedules(hour, false, ground);
         }
-        if update % WANDER_UPDATES != 0 {
-            return;
-        }
+        let group = (update % PEOPLE_PER_PASS) as usize;
         for i in 0..self.list.len() {
             let p = self.list[i];
-            if p.gone || p.kind == INNKEEPER || matches!(p.state, 0 | 1) {
+            if p.gone || p.slot / SLOTS_PER_PASS != group {
                 continue;
             }
-            let r = rand();
-            if r & 3 != 0 {
-                continue;
-            }
-            let (dx, dy, dir) = match (r >> 2) & 3 {
-                0 => (0, 1, 0),
-                1 => (0, -1, 1),
-                2 => (1, 0, 3),
-                _ => (-1, 0, 2),
-            };
-            let (nx, ny) = (p.x + dx, p.y + dy);
-            if (nx - p.home.0).abs() > WANDER_RANGE || (ny - p.home.1).abs() > WANDER_RANGE {
-                continue;
-            }
-            let q = &mut self.list[i];
-            q.dir = dir;
-            if open(&p, nx, ny) {
-                q.x = nx;
-                q.y = ny;
-                if q.state != 4 {
-                    q.frame = q.frame.wrapping_add(1);
-                }
+            match p.state {
+                WALKING => self.walk(i, hour, ground),
+                WANDERING => self.wander(i, rand, ground),
+                1 => self.list[i].frame = p.frame.wrapping_add(1),
+                _ => {}
             }
         }
+    }
+
+    /// Runs the schedules at `hour` (`$1E6E` for every slot). A new day
+    /// (hour 0) starts every schedule over (`$266E`). `catch_up` (a new
+    /// or loaded game, `$53A4`) puts people straight where this hour's
+    /// commands send them.
+    pub fn run_schedules(&mut self, hour: u8, catch_up: bool, ground: &impl Ground) {
+        if hour == 0 && self.hour.is_some_and(|h| h != 0) {
+            for p in self.list.iter_mut() {
+                p.pc = 0;
+                p.target = None;
+            }
+        }
+        self.hour = Some(hour);
+        for i in 0..self.list.len() {
+            self.run(i, hour, catch_up, ground);
+        }
+    }
+
+    /// Starts every schedule over and catches up to `hour`.
+    pub fn catch_up(&mut self, hour: u8, ground: &impl Ground) {
+        for p in self.list.iter_mut() {
+            p.pc = 0;
+            p.target = None;
+            p.sub = (0, 0);
+        }
+        self.hour = Some(hour);
+        for i in 0..self.list.len() {
+            self.run(i, hour, true, ground);
+        }
+    }
+
+    /// One person's schedule (`$1E6E`): commands for hours gone by are
+    /// skipped, a later hour waits, this hour's commands run until one
+    /// starts a walk.
+    fn run(&mut self, i: usize, hour: u8, catch_up: bool, ground: &impl Ground) {
+        let slot = self.list[i].slot;
+        if self
+            .schedules
+            .scripts
+            .get(slot)
+            .map_or(true, |s| s.is_empty())
+            || self.list[i].gone
+        {
+            return;
+        }
+        loop {
+            let p = &self.list[i];
+            if !catch_up && p.state == WALKING {
+                return;
+            }
+            let Some(c) = self.schedules.scripts[slot].get(p.pc).copied() else {
+                return;
+            };
+            if hour > c.hour {
+                self.list[i].pc += 1;
+                continue;
+            }
+            if hour < c.hour {
+                return;
+            }
+            match c.op {
+                Op::Class(class) => self.set_class(i, class),
+                Op::Place(n) => {
+                    if let Some(pl) = self.schedules.places.get(n as usize).copied() {
+                        let q = &mut self.list[i];
+                        q.x = pl.x as i64;
+                        q.y = pl.y as i64;
+                        q.home = (q.x, q.y);
+                        q.sub = (0, 0);
+                        // The Amiga leaves building and floor alone;
+                        // tol settles them from the map.
+                        let (b, l) = (q.building, q.layer);
+                        match ground.building(q.x, q.y) {
+                            Some((nb, _)) if nb == b => q.layer = l,
+                            Some((nb, nl)) => (q.building, q.layer) = (nb, nl),
+                            None => (q.building, q.layer) = (-1, 3),
+                        }
+                        self.set_class(i, pl.class);
+                    }
+                }
+                Op::Walk(w) => {
+                    let Some(pt) = self.schedules.points.get(&w).copied() else {
+                        self.list[i].pc += 1;
+                        continue;
+                    };
+                    let q = &mut self.list[i];
+                    if catch_up {
+                        // `$1FCE`: straight there.
+                        q.target = None;
+                        q.x = pt.x as i64;
+                        q.y = pt.y as i64;
+                        q.home = (q.x, q.y);
+                        q.building = pt.building as i16;
+                        q.layer = if pt.building < 0 { 3 } else { pt.layer as i16 };
+                        q.frame = 0;
+                        q.dir = 0;
+                        q.sub = (0, 0);
+                        q.state = STANDING;
+                    } else if q.target.is_some() {
+                        // Still on the way to the last point: try later.
+                        return;
+                    } else {
+                        q.target = Some(pt);
+                        q.sub = (0, 0);
+                        q.state = WALKING;
+                        q.frame = 0;
+                        q.dir = 0;
+                    }
+                }
+                Op::State(s) => {
+                    let q = &mut self.list[i];
+                    q.state = s as i16;
+                    q.home = (q.x, q.y);
+                    q.steps = 0;
+                }
+                Op::Nothing => {}
+            }
+            self.list[i].pc += 1;
+        }
+    }
+
+    /// Command 1 (`$2036`): kind (bits 0-4) and facing (bits 5-6, in the
+    /// game's down, up, left, right order); the person stands.
+    fn set_class(&mut self, i: usize, class: u8) {
+        let q = &mut self.list[i];
+        q.kind = class & 0x1F;
+        q.dir = (class >> 5) & 3;
+        q.frame = 0;
+        q.state = STANDING;
+    }
+
+    /// The new building and floor after a step (`$32B2`): the building
+    /// whose placement holds the tile, on the route point's floor when it
+    /// names a building, else the building's entry floor; outdoors floor 3.
+    fn settle(q: &mut Person, ground: &impl Ground) {
+        match ground.building(q.x, q.y) {
+            Some((b, entry)) => {
+                q.building = b;
+                q.layer = match q.target {
+                    Some(t) if t.building >= 0 => t.layer as i16,
+                    _ => entry,
+                };
+            }
+            None => {
+                q.building = -1;
+                q.layer = 3;
+            }
+        }
+    }
+
+    /// A walker's step toward the route point (`$30FE`): rows first, then
+    /// columns, onto passable ground (`$337C`). Blocked on screen, they
+    /// wait; off screen they are put at the point. There, they stand and
+    /// the schedule goes on (`$3162`).
+    fn walk(&mut self, i: usize, hour: u8, ground: &impl Ground) {
+        let p = self.list[i];
+        let Some(t) = p.target else {
+            self.list[i].state = STANDING;
+            return;
+        };
+        let (tx, ty) = (t.x as i64, t.y as i64);
+        if (p.x, p.y) != (tx, ty) {
+            let (dx, dy, dir) = if p.y != ty {
+                (0, (ty - p.y).signum(), if ty > p.y { 0 } else { 1 })
+            } else {
+                ((tx - p.x).signum(), 0, if tx > p.x { 3 } else { 2 })
+            };
+            let edge: Vec<u8> = (0..3)
+                .map(|k| {
+                    let (ex, ey) = match (dx, dy) {
+                        (0, 1) => (p.x + k, p.y + 3),
+                        (0, _) => (p.x + k, p.y - 1),
+                        (1, _) => (p.x + 3, p.y + k),
+                        _ => (p.x - 1, p.y + k),
+                    };
+                    ground.attr(&p, ex, ey)
+                })
+                .collect();
+            let free = edge.iter().all(|&a| a == edge[0] && walkable(a))
+                && !ground.occupied(&p, p.x + dx, p.y + dy);
+            let q = &mut self.list[i];
+            if free {
+                q.x += dx;
+                q.y += dy;
+                q.frame = if q.dir == dir {
+                    q.frame.wrapping_add(1)
+                } else {
+                    0
+                };
+                q.dir = dir;
+                Self::settle(q, ground);
+            } else if ground.visible(&p) {
+                q.dir = dir;
+                return;
+            } else {
+                q.x = tx;
+                q.y = ty;
+                q.building = t.building as i16;
+                q.layer = if t.building < 0 { 3 } else { t.layer as i16 };
+            }
+        }
+        let q = &self.list[i];
+        if (q.x, q.y) != (tx, ty) {
+            return;
+        }
+        // Arrived: stand, and go on at once with the next command when
+        // it is for the same hour as the walk, or for this hour.
+        let q = &mut self.list[i];
+        q.target = None;
+        q.state = STANDING;
+        q.home = (q.x, q.y);
+        let script = &self.schedules.scripts[q.slot];
+        let last =
+            q.pc.checked_sub(1)
+                .and_then(|k| script.get(k))
+                .map(|c| c.hour);
+        if let Some(next) = script.get(q.pc).map(|c| c.hour) {
+            if Some(next) == last {
+                self.run(i, next, false, ground);
+            } else if next == hour {
+                self.run(i, hour, false, ground);
+            }
+        }
+    }
+
+    /// A wanderer's half-tile step (`$36A4`): on along its facing while
+    /// the edge ahead is open ground and steps are left, else a new count
+    /// (7-15) and one of the three other directions, up to 5 tries.
+    fn wander(&mut self, i: usize, rand: &mut impl FnMut() -> u16, ground: &impl Ground) {
+        for _ in 0..5 {
+            let p = self.list[i];
+            let (dx, dy) = match p.dir {
+                0 => (0, 1),
+                1 => (0, -1),
+                2 => (-1, 0),
+                _ => (1, 0),
+            };
+            let free = p.steps > 0 && {
+                let edge: Vec<u8> = (0..3)
+                    .map(|k| match (dx, dy) {
+                        (0, 1) => ground.attr(&p, p.x + k, p.y + 3),
+                        (0, _) => ground.attr(&p, p.x + k, p.y - 1),
+                        (1, _) => ground.attr(&p, p.x + 3, p.y + k),
+                        _ => ground.attr(&p, p.x - 1, p.y + k),
+                    })
+                    .collect();
+                edge.iter().all(|&a| a == 0)
+                    && (p.x + dx - p.home.0).abs() <= WANDER_RANGE
+                    && (p.y + dy - p.home.1).abs() <= WANDER_RANGE
+                    && !ground.occupied(&p, p.x + dx, p.y + dy)
+            };
+            let q = &mut self.list[i];
+            if free {
+                q.steps -= 1;
+                let (sx, sy) = (
+                    q.sub.0 + dx as i8 * WANDER_STEP,
+                    q.sub.1 + dy as i8 * WANDER_STEP,
+                );
+                q.sub = (sx.rem_euclid(8), sy.rem_euclid(8));
+                if !(0..8).contains(&sx) {
+                    q.x += dx;
+                }
+                if !(0..8).contains(&sy) {
+                    q.y += dy;
+                }
+                q.frame = q.frame.wrapping_add(1);
+                return;
+            }
+            let mut r = rand();
+            while (r & 15) < 7 {
+                r = rand();
+            }
+            q.steps = (r & 15) as u8;
+            let mut d = rand() & 3;
+            while d == 3 {
+                d = rand() & 3;
+            }
+            // `$379E` and its siblings: the three directions other than
+            // the current one.
+            let others: Vec<u8> = (0..4).filter(|&k| k != q.dir).collect();
+            q.dir = others[d as usize];
+            q.frame = 0;
+        }
+        let q = &mut self.list[i];
+        q.frame = q.frame.wrapping_add(1);
     }
 
     fn learn(&mut self, k: &Option<String>) {
@@ -439,19 +747,146 @@ mod tests {
         assert_eq!(p.cell(&p.list[1]), (22, 1), "last kind: one frame");
     }
 
-    #[test]
-    fn wandering_stays_near_home() {
+    struct Flat {
+        wall_x: i64,
+        seen: bool,
+    }
+    impl Ground for Flat {
+        fn attr(&self, _: &Person, x: i64, _: i64) -> u8 {
+            u8::from(x == self.wall_x)
+        }
+        fn building(&self, _: i64, _: i64) -> Option<(i16, i16)> {
+            None
+        }
+        fn visible(&self, _: &Person) -> bool {
+            self.seen
+        }
+        fn occupied(&self, _: &Person, _: i64, _: i64) -> bool {
+            false
+        }
+    }
+
+    fn scheduled() -> People {
+        use tol_amiga::schedules::Command;
         let mut p = People::new(&objects());
-        let mut r = 0u16;
-        let mut rand = || {
+        let mut sc = Schedules {
+            scripts: vec![Vec::new(); 72],
+            ..Schedules::default()
+        };
+        let pt = |x, y| Point {
+            x,
+            y,
+            layer: 3,
+            building: -1,
+        };
+        sc.points.insert(0, pt(30, 20));
+        sc.points.insert(8, pt(40, 20));
+        sc.scripts[7] = vec![
+            Command {
+                hour: 5,
+                op: Op::Walk(0),
+            },
+            Command {
+                hour: 5,
+                op: Op::Walk(8),
+            },
+            Command {
+                hour: 5,
+                op: Op::State(4),
+            },
+            Command {
+                hour: 9,
+                op: Op::Class(0x62),
+            },
+        ];
+        p.schedules = sc;
+        p
+    }
+
+    fn rng() -> impl FnMut() -> u16 {
+        let mut r = 1u16;
+        move || {
             r = r.wrapping_mul(25173).wrapping_add(13849);
             r
+        }
+    }
+
+    #[test]
+    fn schedules_walk_the_route_then_wander() {
+        let mut p = scheduled();
+        let g = Flat {
+            wall_x: -9,
+            seen: true,
         };
-        for t in 0..5000 {
-            p.update(t, &mut rand, |_, _, _| true);
+        let mut rand = rng();
+        p.catch_up(4, &g);
+        for t in 0..400 {
+            p.update(t, 4, &mut rand, &g);
         }
         let q = p.list[1];
-        assert!((q.x - 30).abs() <= 3 && (q.y - 10).abs() <= 3);
-        assert_eq!((p.list[0].x, p.list[0].y), (10, 10), "innkeepers stay put");
+        assert_eq!((q.x, q.y, q.state), (30, 10, 2), "nothing before hour 5");
+        assert_eq!(
+            (p.list[0].x, p.list[0].y),
+            (10, 10),
+            "standing people stay put"
+        );
+        let mut reached_first = false;
+        for t in 400..800 {
+            p.update(t, 5, &mut rand, &g);
+            let q = p.list[1];
+            reached_first |= (q.x, q.y) == (30, 20);
+            if q.state == WANDERING {
+                break;
+            }
+        }
+        let q = p.list[1];
+        assert!(reached_first, "rows first, then on to the next point");
+        assert_eq!((q.x, q.y, q.state), (40, 20, WANDERING));
+        for t in 800..20_000 {
+            p.update(t, 5, &mut rand, &g);
+        }
+        let q = p.list[1];
+        assert!((q.x - 40).abs() <= WANDER_RANGE && (q.y - 20).abs() <= WANDER_RANGE);
+        assert_ne!((q.x, q.y), (40, 20), "wanderers move");
+        p.update(20_000, 9, &mut rand, &g);
+        let q = p.list[1];
+        assert_eq!(
+            (q.kind, q.dir, q.state),
+            (2, 3, STANDING),
+            "class 0x62: kind 2 facing right"
+        );
+        // Catching up (a new or loaded game) runs the whole hour at once.
+        p.catch_up(5, &g);
+        let q = p.list[1];
+        assert_eq!(
+            (q.x, q.y, q.state),
+            (40, 20, WANDERING),
+            "catch-up: put at the last point"
+        );
+    }
+
+    #[test]
+    fn blocked_walkers_wait_on_screen_and_skip_off_screen() {
+        let mut p = scheduled();
+        let mut rand = rng();
+        // A wall across the route: the walker waits while seen ...
+        let g = Flat {
+            wall_x: 35,
+            seen: true,
+        };
+        p.list[1].y = 20;
+        for t in 0..400 {
+            p.update(t, 5, &mut rand, &g);
+        }
+        assert_eq!((p.list[1].x, p.list[1].state), (32, WALKING));
+        // ... and is put at the point when out of sight.
+        let g = Flat {
+            wall_x: 35,
+            seen: false,
+        };
+        for t in 400..800 {
+            p.update(t, 5, &mut rand, &g);
+        }
+        assert_eq!(p.list[1].state, WANDERING);
     }
 }

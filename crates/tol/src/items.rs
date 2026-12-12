@@ -20,6 +20,8 @@ pub const FOOD: u8 = 24;
 pub const HOLY_WATER: u8 = 25;
 pub const WHITE_KEY: u8 = 26;
 pub const RING: u8 = 28;
+/// The stone tablet (`$9FCC` describes it apart).
+pub const TABLET: u8 = 0x1D;
 pub const SPHERE: u8 = 31;
 pub const CHIME: u8 = 33;
 /// Door lock value that no key opens: the barred door, unbarred by

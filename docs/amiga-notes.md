@@ -299,13 +299,35 @@ by byte signatures, so both builds work.
 | 2 | door | `$76E4` |
 | 3 | stairs, floor + 1 | `$796C` / `$7A10` |
 | 4 | stairs, floor - 1 | `$7A2A` |
-| 5 | leave building: `$7AA0` sets a timer `$111F6 = 7`; the exit itself is `$7AAC`, called from `$6F96` | |
+| 5 | leaving tiles: `$7AA0` sets the leaving count `$111F6 = 7` (see below) | |
 
   Value 8 (bit 3 alone) is masked to 0, so it is open.
 - So there is no per-pixel collision and no "nudge" around corners: a
   move is allowed only if the whole leading edge is the same kind of
   tile. `tol` implements this rule in `crates/tol/src/game.rs`
   (`Player::nudge`), with `Attr` in `tol_amiga::maps`.
+
+### Leaving a building [code]
+
+There is no "outside the walls" test. Entering through a door (`$7856`)
+sets the count `$111F6 = 0` and the way in `$111F8` = the player's
+direction (`$53A0`: 0 up, 2 down, 4 left, 6 right). Then each 4-pixel
+step while inside (`$11264 >= 0`):
+
+- way in up (0): a step up adds 1 (`$73CE`), a step down takes 1
+  (`$7202`);
+- way in left (4): a step left adds 1 (`$70E2`), a step right takes 1
+  (`$6F96`);
+- when a step back makes the count exactly 0, `$7AAC` leaves: floor 3,
+  building -1, the tile banks swapped back;
+- an edge of attribute-5 tiles sets the count to 7 (`$7AA0`), so the
+  player leaves 7 steps past the last one;
+- a night at the inn sets it to 2000 (`$AC6A`);
+- entering going down or right never counts.
+
+`tol` counts pixels the same way (`Game::track_exit`, `EXIT_PX` = 28).
+For doors entered going down or right, and as a safety net, it also
+leaves once no tile of the body is in the building's area.
 
 ### Inside attributes and the tile-bank swap
 
@@ -470,15 +492,13 @@ damaged entry and a file with extension blocks).
 
 ## Open questions / next steps
 
-1. The exact exit rule (the attribute 5 timer `$111F6`); `tol`
-   leaves a building when the body no longer overlaps its rectangle.
-2. Doors outside placements (`$772C`, map transitions such as
+1. Doors outside placements (`$772C`, map transitions such as
    dungeons), the fixed NPC placement (`SAVEGAME.DAT`?), and header
    entry 14 bytes 64-255.
-3. Decode the tables at `ALLDATA.CRN` `0x16080`-`0x16848` (location /
+2. Decode the tables at `ALLDATA.CRN` `0x16080`-`0x16848` (location /
    hotspot tables?) and the rest of the extra 32x32 cells.
-4. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for
+3. Confirm the role of planes 0 and 4 in ZDATA tiles and the palette for
    each ZDATA section.
-5. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
+4. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
    palette is used for now).
-6. Music (`M_TUNE*`) and samples (`g14a6`) formats.
+5. Music (`M_TUNE*`) and samples (`g14a6`) formats.

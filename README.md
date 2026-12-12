@@ -69,10 +69,15 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   time: items lie in the world and in people's hands; take, drop, use and
   give them; gold, food, potions, scrolls, the ring, the magic boots, keys
   for locked doors, and the dagger and magic axe that you throw when
-  nothing is in reach. The placed townsfolk, guards and characters stand
-  in the towns and talk with the game's own lines (greetings, questions,
-  keywords to ask about); some sell things, and the innkeepers of all
-  seven inns rent rooms (10 gold: rest, heal, save). The two dungeons are
+  nothing is in reach; Examine gives the game's own descriptions of
+  items, and describes the people nearby and the surroundings. The
+  placed townsfolk, guards and characters follow the game's daily
+  schedules (walking their routes, wandering, standing at their posts)
+  and talk with the game's own lines (greetings, questions, keywords to
+  ask about, and the news: the eight rumours, by region); some sell
+  things, and the innkeepers of all seven inns rent rooms (10 gold: a
+  night in the inn's bed until morning, healing as you sleep, then the
+  game is saved). The two dungeons are
   reachable (one needs the white key), with their own monsters and the
   NES dungeon music. Remastered: walk-over pickup, the dagger and axe
   always come back, boots stay on overnight, people are never struck by

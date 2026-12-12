@@ -42,7 +42,13 @@ pub enum Pick {
     /// Give the item in this slot: choose the person.
     GiveTo(usize),
     Talk,
+    /// Examine: an item slot, a person ([`EXAMINE_PERSON`] + slot) or
+    /// the surroundings ([`EXAMINE_PLACE`]).
+    Examine,
 }
+
+pub const EXAMINE_PERSON: usize = 0x1000;
+pub const EXAMINE_PLACE: usize = 0x2000;
 
 /// A conversation choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +62,8 @@ pub enum Say {
     Buy,
     Lodge,
     Provisions,
+    /// Ask for the news (keyword 0 of the game's "ask", `$A8B6`).
+    News,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

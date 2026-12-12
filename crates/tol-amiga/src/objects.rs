@@ -27,7 +27,7 @@ pub const OWNER_POOL: i16 = 0x7F;
 pub const OWNER_PLAYER: i16 = 0x80;
 pub const OWNER_DROPPED: i16 = 0x81;
 
-fn be16(d: &[u8], o: usize) -> Option<u16> {
+pub(crate) fn be16(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
 }
 

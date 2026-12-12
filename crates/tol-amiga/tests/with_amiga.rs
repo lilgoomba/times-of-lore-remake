@@ -203,3 +203,60 @@ fn tile_animation_and_frames_from_am_game() {
     let p = tol_amiga::graphics::decode_picture(&streams[0].data, 128).unwrap();
     assert!(p.palette.contains(&[255, 255, 255]));
 }
+
+#[test]
+fn schedules_from_am_game() {
+    use tol_amiga::schedules::{Op, Schedules};
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
+    let s = Schedules::from_program(&prog).unwrap();
+    assert_eq!(s.scripts.len(), 72);
+    let with = s.scripts.iter().filter(|c| !c.is_empty()).count();
+    assert!((18..=24).contains(&with), "{with} schedules");
+    // Slot 8 only starts wandering at hour 7.
+    assert_eq!(s.scripts[8].len(), 1);
+    assert_eq!(s.scripts[8][0].hour, 7);
+    assert_eq!(s.scripts[8][0].op, Op::State(4));
+    assert!(s.points.len() > 40);
+    assert!(!s.places.is_empty());
+    for p in s.points.values() {
+        assert!(
+            (0..2048).contains(&p.x) && (0..2048).contains(&p.y),
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn lore_from_am_game() {
+    use tol_amiga::lore::Lore;
+    use tol_amiga::objects::Objects;
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
+    let o = Objects::from_program(&prog).unwrap();
+    let l = Lore::from_program(&prog, o.text_base, o.item_names.len()).unwrap();
+    assert_eq!(l.rumours.len(), 8);
+    assert!(
+        l.rumours.iter().all(|r| r.len() > 20 && r.ends_with('.')),
+        "{:?}",
+        l.rumours
+    );
+    assert!(l.regions.iter().filter(|&&r| r >= 0).count() >= 10);
+    assert!(l.region_rumours.iter().filter(|&&m| m != 0).count() >= 10);
+    assert!(l.news_question.ends_with('?'));
+    assert_eq!(l.no_news.len(), 2);
+    assert_eq!(l.beds.len(), 7);
+    assert!(l
+        .beds
+        .iter()
+        .all(|b| (0..2048).contains(&b.x) && (0..2048).contains(&b.y)));
+    let described = l.descriptions.iter().filter(|d| d.len() > 10).count();
+    assert!(described >= 25, "{described} descriptions");
+    assert!(!l.tablet.0.is_empty() && l.tablet.1.len() > l.tablet.0.len());
+    assert_eq!(
+        l.day.iter().map(|d| d.0).collect::<Vec<_>>(),
+        vec![3, 7, 13]
+    );
+    assert!(l.time_of_day(1).is_some());
+    eprintln!("{:#?}", (&l.rumours, &l.day, &l.beds, &l.descriptions));
+}

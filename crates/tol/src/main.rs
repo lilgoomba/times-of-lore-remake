@@ -362,7 +362,18 @@ pub(crate) struct State {
     pub(crate) dialogue: Option<(String, u32)>,
     /// Story code run during movement (doors), to be carried out.
     pub(crate) story: Vec<tol_amiga::story::Outcome>,
+    /// Leaving a building (`$111F6`, `$111F8`): the way the player came
+    /// in (up or left) and the count of pixels walked in that way since;
+    /// walking back out to 0 leaves. Attribute-5 tiles set it to
+    /// [`EXIT_PX`] (`$7AA0`).
+    pub(crate) exit: Option<(game::Facing, i32)>,
 }
+
+/// Pixels past an attribute-5 tile before the outdoor view returns
+/// (`$7AA0`: 7 steps of 4 pixels).
+pub(crate) const EXIT_PX: i32 = 7 * 4;
+/// The count after a night at the inn (`$AC6A`: 2000 steps).
+pub(crate) const BED_EXIT_PX: i32 = 2000 * 4;
 
 impl State {
     fn say(&mut self, m: impl Into<String>) {
@@ -398,6 +409,12 @@ impl Terrain for WorldTerrain<'_> {
     fn trigger(&mut self, attr: Attr, tx: i64, ty: i64) -> bool {
         let w = self.world;
         match attr {
+            Attr::Exit => {
+                if let Some((_, c)) = self.state.exit.as_mut() {
+                    *c = EXIT_PX;
+                }
+                true
+            }
             Attr::Door => {
                 // $7718: the door belongs to the placement that contains it.
                 let Some(i) = w.placement_at(tx, ty) else {
@@ -702,6 +719,7 @@ impl Game {
         self.items.scroll_charges = o.start.scroll.min(255) as u8;
         self.items.potion_charges = o.start.potion.min(255) as u8;
         self.people = npcs::People::new(o);
+        self.people.schedules = self.world.schedules.clone();
         self.talk_flags = npcs::Flags {
             talk: o.talk.clone(),
             ..npcs::Flags::default()
@@ -727,6 +745,36 @@ impl Game {
             Err(e) => eprintln!("tol: story not available: {e}"),
         }
         self.plot_sync_out(&[]);
+        self.people_catch_up();
+    }
+
+    /// Starts the schedules over and puts everyone where this hour's
+    /// commands send them (`$56F8`, a new or loaded game).
+    pub(crate) fn people_catch_up(&mut self) {
+        let hour = self.combat.hour() as u8;
+        let ground = play::PeopleGround {
+            world: &self.world,
+            view: self.view_key(),
+            player: self.player.tile(),
+        };
+        let mut people = std::mem::take(&mut self.people);
+        people.catch_up(hour, &ground);
+        self.people = people;
+        self.people_to_plot();
+    }
+
+    /// Writes the people's AI state and class into the story memory, with
+    /// their places.
+    pub(crate) fn people_to_plot(&mut self) {
+        if let Some(plot) = self.plot.as_mut() {
+            for p in &self.people.list {
+                plot.m
+                    .set_slot8(tol_amiga::story::adf::STATE, p.slot, p.state as u8);
+                plot.m
+                    .set_slot8(tol_amiga::story::adf::KIND, p.slot, p.kind);
+            }
+        }
+        self.plot_sync_in();
     }
 
     /// Where the player is, for the soundtrack.
@@ -903,6 +951,50 @@ impl Game {
         }
     }
 
+    /// The exit rule (`$6F96`, `$70E2`, `$7202`, `$73CE`): entering a
+    /// building through a door starts a count at 0 if the player came in
+    /// going up or left; each step further in that way adds, each step
+    /// back takes away, and reaching 0 on the way back leaves.
+    fn track_exit(&mut self, before: (i64, i64, Option<usize>)) {
+        let now = self.state.inside.map(|i| i.placement);
+        if now.is_none() {
+            self.state.exit = None;
+            return;
+        }
+        if now != before.2 {
+            self.state.exit = match self.player.facing {
+                Facing::Up | Facing::Left => Some((self.player.facing, 0)),
+                _ => None,
+            };
+            return;
+        }
+        let Some((dir, c)) = self.state.exit.as_mut() else {
+            return;
+        };
+        let inward = match dir {
+            Facing::Up => before.1 - self.player.y,
+            _ => before.0 - self.player.x,
+        };
+        let mut leave = false;
+        for _ in 0..inward.abs() {
+            if inward > 0 {
+                *c += 1;
+            } else {
+                *c -= 1;
+                if *c == 0 {
+                    leave = true;
+                    break;
+                }
+            }
+        }
+        if leave {
+            self.state.inside = None;
+            self.state.exit = None;
+            self.state.say("You leave.");
+            self.plot_exit();
+        }
+    }
+
     /// `--autofight`: face the nearest monster in line and strike.
     fn autofight(&mut self) -> Option<Input> {
         let (px, py) = self.player.tile();
@@ -975,6 +1067,11 @@ impl Game {
             input
         };
         self.attack = self.attack.saturating_sub(1);
+        let before = (
+            self.player.x,
+            self.player.y,
+            self.state.inside.map(|i| i.placement),
+        );
         if self.collision {
             let (b, f) = self.view_key();
             let bodies = self
@@ -1015,9 +1112,10 @@ impl Game {
             self.player.ramp = false;
             self.player.step(input, &mut Free);
         }
+        self.track_exit(before);
         // Once no tile of the body is in the building's area, the outdoor
-        // view returns. (The game uses a timer and the attribute-5 tiles
-        // instead; see docs/amiga-notes.md.)
+        // view returns too (for doors entered going down or right, which
+        // the game never counts).
         if let Some(ins) = self.state.inside {
             let (tx, ty) = self.player.tile();
             let overlaps = (-1..=1).any(|dy| {
@@ -2124,6 +2222,103 @@ mod tests {
     /// With the real game files: the water and fire tiles animate, the
     /// walk is the Amiga's 4 pixels a pass (with the ramp), and with
     /// Safe towns no monster appears in Eralan, even at night.
+    #[test]
+    fn schedules_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        let scheduled: Vec<usize> = (0..72)
+            .filter(|&s| !g.people.schedules.scripts[s].is_empty())
+            .collect();
+        eprintln!("scheduled slots {scheduled:?}");
+        let i7 = g.people.by_slot(7).unwrap();
+        let p = g.people.list[i7];
+        eprintln!(
+            "slot 7 at hour 4: {:?}",
+            (p.x, p.y, p.state, p.building, p.layer)
+        );
+        assert_eq!(p.state, npcs::WANDERING, "hour 4: placed, then wandering");
+        // Hour 5: off along the route.
+        g.combat.clock = combat::HOUR_TICKS;
+        let start = g.people.list[i7];
+        let mut walked = false;
+        for _ in 0..4000 * game::UPDATE_TICKS {
+            g.tick(Input::default());
+            walked |= g.people.list[i7].state == npcs::WALKING;
+        }
+        let p = g.people.list[i7];
+        eprintln!(
+            "slot 7 after: {:?} pc {}",
+            (p.x, p.y, p.state, p.building, p.layer),
+            p.pc
+        );
+        assert!(walked, "walks at hour 5");
+        assert_ne!((p.x, p.y), (start.x, start.y));
+        assert!(p.pc >= 4, "through its hour-5 route");
+        let moved = scheduled
+            .iter()
+            .filter_map(|&s| g.people.by_slot(s))
+            .filter(|&i| g.people.list[i].pc > 0)
+            .count();
+        assert!(moved >= 10, "{moved} schedules under way");
+    }
+
+    #[test]
+    fn rumours_examine_inn_bed_and_exit_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let args = Args {
+            pos: Some((4716, 4420)),
+            inside: Some((0, 1)),
+            ..Args::default()
+        };
+        let mut g = Game::new(world, &args, Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        // The Eralan innkeeper always has news, from this region's list.
+        let lore = g.world.lore.clone();
+        let (tx, ty) = g.player.tile();
+        let known = lore.rumours_at(lore.region(tx, ty).expect("Eralan has news"));
+        for _ in 0..8 {
+            let t = g.news(6);
+            let k = lore.rumours.iter().position(|r| *r == t).expect("a rumour");
+            assert_ne!(known & (1 << k), 0, "known here");
+        }
+        // Descriptions come from the game.
+        assert_eq!(g.describe_item(items::DAGGER), lore.descriptions[6]);
+        assert_eq!(g.describe_item(items::TABLET), lore.tablet.0);
+        assert!(g.describe_place().contains("Eralan"));
+        assert!(g.describe_person(6).contains("Innkeeper"));
+        // Lodging: to bed, morning, out of bed.
+        let gold = g.items.gold;
+        g.lodge();
+        assert_eq!(g.items.gold, gold - play::LODGING_GOLD);
+        let bed = lore.beds.iter().find(|b| b.innkeeper == 6).unwrap();
+        assert_eq!(g.player.tile(), bed.wake());
+        assert_eq!(g.combat.hour(), 5);
+        assert!(g.state.inside.is_some());
+        // The exit rule: in going up, back down to the count's 0 leaves.
+        let before = (g.player.x, g.player.y, g.state.inside.map(|i| i.placement));
+        g.state.exit = Some((Facing::Up, 3));
+        g.player.y += 2;
+        g.track_exit(before);
+        assert!(g.state.inside.is_some(), "not yet");
+        let before = (g.player.x, g.player.y, before.2);
+        g.player.y += 1;
+        g.track_exit(before);
+        assert!(g.state.inside.is_none(), "back where they came in: outside");
+    }
+
     #[test]
     fn cadence_animation_and_safe_towns_with_amiga_files() {
         let Some(path) = std::env::var_os("TOL_AMIGA") else {
