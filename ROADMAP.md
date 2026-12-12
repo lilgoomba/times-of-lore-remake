@@ -92,7 +92,8 @@ Each step is checked against the Amiga original running in an emulator.
 - [ ] **1. Story, details**: check every side quest against the emulator
 - [ ] **2. People**: guards and crimes against placed people (`$427E`,
   `$53BA`), the temple skeletons' respawn (`$12EC`)
-- [ ] **3. Items, details**: sounds (take `$1A`, hit `$13`, death `1`)
+- [x] **3. Items, details**: sound effects, the Amiga samples (`g14a6`)
+  played as `$10ECE` does ([docs/sound.md](docs/sound.md))
 - [ ] **4. Interiors**: doors outside placements (`$772C`)
 - [ ] **5. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
   icon bar, message window

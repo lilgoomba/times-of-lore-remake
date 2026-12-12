@@ -176,6 +176,11 @@ impl Menu {
         !self.stack.is_empty()
     }
 
+    /// The open page and its selected entry.
+    pub fn selected(&self) -> Option<(usize, usize)> {
+        self.stack.last().map(|s| (self.stack.len(), s.sel))
+    }
+
     pub fn top(&self) -> Option<&Screen> {
         self.stack.last()
     }

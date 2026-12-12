@@ -92,8 +92,12 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
 - **`tolview`**, an asset viewer for the Amiga graphics (`--amiga`).
 - **NES music** (`tol-nes-music`): with your own NES ROM, `tol` plays the
   NES soundtrack (overworld and town music) by running the NES game's own
-  sound driver on a built-in 6502 + APU. Optional: without the ROM the
-  game is silent. See [docs/nes-music.md](docs/nes-music.md).
+  sound driver on a built-in 6502 + APU. Optional: without the ROM there
+  is no music. See [docs/nes-music.md](docs/nes-music.md).
+- **Sound effects**: the Amiga game's own samples (`g14a6`), played as
+  Paula plays them, for swings, hits, deaths, throws, pickups, doors,
+  stairs, the menu and the victory; volume is `sfx_volume` in the
+  settings menu. See [docs/sound.md](docs/sound.md).
 
 **Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
 (NES ROM parser, CHR decompressor, NES overworld decoder, see

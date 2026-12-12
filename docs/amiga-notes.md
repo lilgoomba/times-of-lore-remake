@@ -501,4 +501,5 @@ damaged entry and a file with extension blocks).
    each ZDATA section.
 4. Confirm the sprite palette used in gameplay (the `AM-GAME` `$C1E`
    palette is used for now).
-5. Music (`M_TUNE*`) and samples (`g14a6`) formats.
+5. Music (`M_TUNE*`) format. (The samples, `g14a6`, are decoded: see
+   [sound.md](sound.md).)

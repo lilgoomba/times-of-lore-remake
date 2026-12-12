@@ -9,7 +9,7 @@ use crate::save::{play_time, SaveGame, Slot};
 use crate::settings::{self, FastTravel, ENTRIES};
 use crate::travel::{self, TOWNS};
 use crate::world::Inside;
-use crate::{Game, WorldTerrain};
+use crate::{audio, Game, WorldTerrain};
 
 /// The building piece type of inns (Eralan's inn and the lone inn).
 const INN_PIECE: usize = 1;
@@ -270,8 +270,17 @@ impl Game {
 
     /// A key press while the menu is open.
     pub(crate) fn menu_nav(&mut self, n: Nav) {
+        let sel = self.menu.selected();
         match self.menu.nav(n) {
-            Outcome::Act(a, dir) => self.act(a, dir),
+            Outcome::Act(a, dir) => {
+                self.sound(if n == Nav::Confirm {
+                    audio::sfx::CONFIRM
+                } else {
+                    audio::sfx::MENU
+                });
+                self.act(a, dir)
+            }
+            Outcome::None if self.menu.selected() != sel => self.sound(audio::sfx::MENU),
             Outcome::None | Outcome::Closed => {}
         }
         // The main menu cannot be closed, only left by its choices.

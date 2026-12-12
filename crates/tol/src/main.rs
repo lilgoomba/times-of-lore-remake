@@ -589,6 +589,8 @@ pub(crate) struct Game {
     pub(crate) title: bool,
     /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
     pub(crate) hunger: i32,
+    /// Sound effects to play (`audio::sfx`), taken by the main loop.
+    pub(crate) sfx: Vec<u8>,
 }
 
 /// The combat rules for the current settings: Classic keeps the
@@ -680,6 +682,7 @@ impl Game {
             quit: false,
             title: false,
             hunger: HUNGER_START,
+            sfx: Vec::new(),
         };
         g.reset_objects();
         for &ty in &args.give {
@@ -877,6 +880,7 @@ impl Game {
             return;
         }
         self.attack = ATTACK_TICKS;
+        self.sound(audio::sfx::SWING);
         let ctx = self.combat_ctx(false);
         let (strike, ev) = self.combat.attack(ctx, self.player.facing);
         self.combat_events(ev);
@@ -890,15 +894,22 @@ impl Game {
             match e {
                 combat::Event::Message(m) => self.state.say(m),
                 combat::Event::Dropped(x, y) => self.monster_drop(x, y),
+                combat::Event::PlayerHit | combat::Event::MonsterHit => self.sound(audio::sfx::HIT),
+                combat::Event::Died => self.sound(audio::sfx::DEATH),
                 combat::Event::MonsterKilled(_) => {
+                    self.sound(audio::sfx::DEATH);
                     let m = format!("Your score is {} points.", self.combat.score);
                     if self.state.message.is_none() {
                         self.state.say(m);
                     }
                 }
-                _ => {}
             }
         }
+    }
+
+    /// Queue a sound effect.
+    pub(crate) fn sound(&mut self, n: u8) {
+        self.sfx.push(n);
     }
 
     /// Restart after death: Classic goes back to the inn save (the
@@ -1072,6 +1083,7 @@ impl Game {
             self.player.y,
             self.state.inside.map(|i| i.placement),
         );
+        let view = (self.state.inside, self.state.dungeon);
         if self.collision {
             let (b, f) = self.view_key();
             let bodies = self
@@ -1151,6 +1163,17 @@ impl Game {
             if self.combat.counter & 0x3F == 0 && self.combat.dead.is_none() {
                 self.hunger_step();
             }
+        }
+        // Doors, stairs and area teleports: the Amiga's own stairs sounds
+        // are silent, so every change of view but leaving a building
+        // uses the door sound.
+        let now = (self.state.inside, self.state.dungeon);
+        if now != view {
+            self.sound(if now.0.is_none() && now.1 == view.1 {
+                audio::sfx::LEAVE
+            } else {
+                audio::sfx::DOOR
+            });
         }
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);
@@ -1842,7 +1865,11 @@ fn run_window(
         .map_err(|e| e.to_string())?;
     let tc = canvas.texture_creator();
     let mut events = sdl.event_pump()?;
-    let (mut music, audio_msg) = audio::Music::open(&sdl, jukebox);
+    let sfx = match &game {
+        Some(g) => audio::Sfx::new(&g.world.sounds, settings.sfx_volume),
+        None => audio::Sfx::default(),
+    };
+    let (mut music, audio_msg) = audio::Music::open(&sdl, jukebox, sfx);
     if let Some(m) = audio_msg {
         eprintln!("tol: {m}");
     }
@@ -2070,6 +2097,10 @@ fn run_window(
             ),
         };
         music.set(Some(forced_song.unwrap_or(place.song())), music_settings);
+        if let Some(g) = &mut game {
+            let play = std::mem::take(&mut g.sfx);
+            music.effects(&play, g.settings.sfx_volume);
+        }
         let img = match &mut game {
             Some(g) => {
                 while acc >= tick {
@@ -2267,6 +2298,43 @@ mod tests {
             .filter(|&i| g.people.list[i].pc > 0)
             .count();
         assert!(moved >= 10, "{moved} schedules under way");
+    }
+
+    #[test]
+    fn sound_effects_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let sfx = audio::Sfx::new(&world.sounds, 80);
+        assert!(sfx.has_sounds());
+        let args = Args {
+            pos: Some((4716, 4420)),
+            inside: Some((0, 1)),
+            ..Args::default()
+        };
+        let mut g = Game::new(world, &args, Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.sfx.clear();
+        // The swing.
+        g.attack();
+        assert_eq!(g.sfx.first(), Some(&audio::sfx::SWING));
+        // The menu cursor.
+        g.sfx.clear();
+        g.open_menu(menu::Page::Command);
+        g.menu_nav(menu::Nav::Down);
+        assert_eq!(g.sfx, [audio::sfx::MENU]);
+        g.menu.close();
+        // Out of the building.
+        g.sfx.clear();
+        g.attack = 0;
+        g.player.y += 400;
+        g.tick(Input::default());
+        assert!(g.state.inside.is_none());
+        assert_eq!(g.sfx, [audio::sfx::LEAVE]);
     }
 
     #[test]

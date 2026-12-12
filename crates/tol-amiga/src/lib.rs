@@ -25,6 +25,7 @@ pub mod maps;
 pub mod objects;
 pub mod program;
 pub mod schedules;
+pub mod sounds;
 pub mod source;
 pub mod story;
 

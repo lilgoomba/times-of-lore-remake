@@ -9,7 +9,7 @@ use crate::items::{self, base_type, Effect, Flight, Taken, ThrowRules};
 use crate::menu::{Action, Item, Page, Pick, Say};
 use crate::npcs::{Memory, People, INNKEEPER};
 use crate::world::{Frame, Inside};
-use crate::{combat, Game, WorldTerrain};
+use crate::{audio, combat, Game, WorldTerrain};
 use tol_amiga::maps::Attr;
 use tol_amiga::objects::AreaKind;
 use tol_amiga::story;
@@ -425,7 +425,11 @@ impl Game {
         let r = self.rand();
         let ty = self.items.slots[slot].ty;
         let name = self.item_name(ty);
-        match self.items.take(slot, r) {
+        let taken = self.items.take(slot, r);
+        if taken != Taken::TooMuch {
+            self.sound(audio::sfx::TAKE);
+        }
+        match taken {
             Taken::TooMuch => self.state.say("You have too much already!"),
             Taken::Gold(g) => self.state.say(format!("You find {g} gold coins.")),
             Taken::Food => self.state.say("You add the food to your rations."),
@@ -892,7 +896,9 @@ impl Game {
             }
             return;
         }
-        self.items.throw(tx, ty, dx, dy);
+        if self.items.throw(tx, ty, dx, dy) {
+            self.sound(audio::sfx::THROW);
+        }
     }
 
     /// Area teleport (`$7C1E`): stairs and doors to dungeons, tunnels and

@@ -142,6 +142,8 @@ pub struct Overworld {
     pub schedules: tol_amiga::schedules::Schedules,
     /// Rumours, item descriptions, inn beds, time-of-day messages.
     pub lore: tol_amiga::lore::Lore,
+    /// The sound effects (`g14a6`); empty if the file is missing.
+    pub sounds: tol_amiga::sounds::Sounds,
     /// The ending pictures (`AMER_END.DAT`), as RGB.
     pub endings: Vec<Frame>,
     /// The intro pictures (`AMERICAN.GRA`), as RGB.
@@ -223,6 +225,16 @@ impl Overworld {
             objects.text_base,
             objects.item_names.len(),
         )?;
+        let sounds = match amiga
+            .read("g14a6")
+            .and_then(|s| tol_amiga::sounds::Sounds::from_files(&prog, s))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("tol: no sound effects: {e}");
+                tol_amiga::sounds::Sounds::default()
+            }
+        };
         let icons = tol_amiga::objects::item_icons(&alldata)
             .iter()
             .map(|ic| {
@@ -275,6 +287,7 @@ impl Overworld {
             objects,
             schedules,
             lore,
+            sounds,
             icons,
             tiles_a: rgb_tiles(&tiles.a),
             tiles_b: rgb_tiles(&tiles.b),

@@ -1,0 +1,66 @@
+# Sound effects
+
+`tol` plays the Amiga game's own sound effects: the 8-bit samples in
+`tol_data/g14a6`, played the way `AM-GAME` plays them on Paula. Nothing
+is copied into the repository; `tol-amiga::sounds` reads the sample
+file and the effect table from the player's own disk or install at run
+time. Without `g14a6` the game runs with no effects (and says so on
+stderr). The NES soundtrack (`docs/nes-music.md`) is separate and still
+needs the NES ROM; the two are mixed into the same output.
+
+## Option A or option B
+
+| | A: Amiga Paula samples | B: NES APU effects |
+|---|---|---|
+| Needs | the Amiga files (already required) | the NES ROM (optional today) |
+| Sound | the original sampled hits, swings and doors | synthesized pulse/noise blips |
+| Events | the Amiga callers are decoded (below), so each effect is the one the Amiga plays for that event | NES `$87-$AD` are known to be effects, but which NES routine plays which one is not decoded |
+| Mixing | four extra channels, mixed with the music | the effects take over NES channels and cut the music's parts while they play |
+
+**A is used**: it works for every player (the Amiga files are needed to
+play at all), matches the Amiga graphics and events, and leaves the NES
+music untouched.
+
+## The player (`$10ECE`)
+
+- `$10ECE` plays effect `n` (0-26). The byte `CHANNELS[n]` (`$10F10`) is
+  the low byte of a Paula channel's registers (`$A0`, `$B0`, `$C0`,
+  `$D0` for channels 0-3); 0 means the effect is silent.
+- Each effect has 16 bytes at `$11030 + 16n`: sample address (long),
+  length in words, period, volume (0-64), length in 50 Hz frames, a
+  timer slot and the DMACON bit.
+- A new effect on a channel replaces whatever it was playing. Paula
+  repeats the sample until the frame count runs out; the level 3
+  interrupt (`$10F2E`) counts down and turns that channel's DMA off.
+- `$10F98` fills in the sample addresses at start-up: the base of the
+  loaded `g14a6` plus a table of 27 offsets (`$10FBE`).
+- Rate: 3,546,895 / period Hz (PAL).
+
+`tol` finds the player and the start-up loop by their code (the disk
+and WHDLoad builds both match), reads the table and cuts the samples
+out of `g14a6` (`Sounds::from_files`). `audio::Sfx` is the mixer: four
+channels, the same replace rule, the sample repeated for its frames
+(at 44.1 kHz, linear interpolation), volume/64 × `sfx_volume`/100.
+
+## Which effect for which event
+
+| Event | Effect | Amiga caller |
+|---|---|---|
+| Weapon swing (every attack) | `$12` | `$6338`, `$6440` (`$16` at `$6328`, `$6432`: the same sample) |
+| Player hurt | `$13` | `$366A`, `$4068`, `$407A`, `$49F6` |
+| Striking a person | `$13` | `$428A` |
+| Striking a monster (not fatal) | `$13` | none on the Amiga; `tol` adds it so every hit is heard |
+| Monster dies | `1` | `$413C`, `$43A2` |
+| Player falls | `1` | `$58A0` |
+| Thrown weapon | `5` | `$66A4`, `$675A` |
+| Item taken (and gold, food) | `$1A` | `$A456` |
+| In through a door | `$0B` | `$7842` |
+| Out of a building | `8` | `$7AAC` |
+| Stairs, floors, area teleports | `$0B` | the Amiga's stairs effects (`$0C`, `$0D` at `$78CC`, `$7A10`, `$7A38`) are silent entries; `tol` uses the door |
+| Menu cursor (and setting changes) | `6` | `$6226`, `$5B4E` |
+| Menu choice | `7` | the short whoosh (same sample as `5`); a `tol` choice |
+| Victory (the ending starts) | `$0F` | the magic effect (`$9212`); a `tol` choice |
+
+Not used by `tol`: `$19` (`$13F8`, role not known yet) and `4` (no caller found).
+
+All 25 callers are `pea #n; jsr $10ECE` in the disk build of `AM-GAME`.

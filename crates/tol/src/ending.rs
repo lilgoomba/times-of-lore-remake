@@ -47,6 +47,7 @@ impl Game {
         self.menu.close();
         self.state.dialogue = None;
         self.ending = Some(Ending::default());
+        self.sound(crate::audio::sfx::MAGIC);
     }
 
     /// Next picture; after the last, back to the world.

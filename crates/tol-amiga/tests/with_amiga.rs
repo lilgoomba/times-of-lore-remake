@@ -260,3 +260,22 @@ fn lore_from_am_game() {
     assert!(l.time_of_day(1).is_some());
     eprintln!("{:#?}", (&l.rumours, &l.day, &l.beds, &l.descriptions));
 }
+
+#[test]
+fn sounds_from_g14a6() {
+    use tol_amiga::sounds::Sounds;
+    let Some(src) = source() else { return };
+    let prog = decompress(src.read("AM-GAME").expect("AM-GAME")).expect("decompress");
+    let s = Sounds::from_files(&prog, src.read("g14a6").expect("g14a6")).unwrap();
+    assert_eq!(s.list.len(), 27);
+    let audible: Vec<usize> = (0..27).filter(|&n| s.get(n).is_some()).collect();
+    assert!(audible.len() >= 12, "{audible:?}");
+    // Take, hit, swing and death are among them.
+    for n in [0x1A, 0x13, 0x12, 1] {
+        let snd = s.get(n).unwrap_or_else(|| panic!("sound {n}"));
+        assert!(snd.data.len() > 200 && snd.volume == 64 && snd.frames > 0);
+        assert!((500.0..12_000.0).contains(&snd.rate()), "{}", snd.rate());
+    }
+    // The stairs (12, 13) are silent on the Amiga.
+    assert!(s.get(12).is_none() && s.get(13).is_none());
+}

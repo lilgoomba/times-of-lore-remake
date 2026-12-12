@@ -93,7 +93,7 @@ so tempo, envelopes, vibrato and loops are exactly the game's.
   silently and says why on stderr.
 - Settings (`settings.ini`, `[audio]`, also in the in-game settings
   menu): `music = on/off`, `music_volume = 0-100`. `sfx_volume` is for
-  sound effects, which are not used yet.
+  the Amiga sound effects ([sound.md](sound.md)).
 - Command line: `--nes-rom <file>`; `--song <name>` plays one song all
   the time (for listening). `tol --info` reports whether the ROM was
   found.

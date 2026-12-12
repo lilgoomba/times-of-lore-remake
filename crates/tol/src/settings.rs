@@ -121,7 +121,7 @@ pub struct Settings {
     pub fullscreen: bool,
     pub scale: u32,
     // [audio]: music = the NES soundtrack (needs the NES ROM, see
-    // audio.rs); sfx_volume is for sound effects, not built yet
+    // audio.rs); sfx_volume is for the Amiga sound effects (audio::Sfx)
     pub music: bool,
     pub music_volume: u8,
     pub sfx_volume: u8,

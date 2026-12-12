@@ -1,6 +1,9 @@
 //! Background music: the NES soundtrack, played by the NES game's own
 //! sound driver from the player's NES ROM (optional; see
-//! `docs/nes-music.md`). Without a ROM the game runs silently.
+//! `docs/nes-music.md`). Without a ROM there is no music.
+//!
+//! Sound effects: the Amiga samples from the player's `g14a6`, played
+//! the way Paula plays them (`docs/sound.md`), mixed by [`Sfx`].
 //!
 //! [`Jukebox`] is the part without SDL: it picks the song for the
 //! current place, applies the music settings and renders samples, so it
@@ -134,6 +137,139 @@ impl Jukebox {
     }
 }
 
+/// The effect numbers (the argument of the Amiga's `$10ECE`).
+pub mod sfx {
+    /// The swing of the weapon (`$6338`; `$16` inside, same sample).
+    pub const SWING: u8 = 0x12;
+    /// The player is hurt (`$366A`, `$4068`, `$407A`, `$49F6`), or strikes a person
+    /// (`$428A`).
+    pub const HIT: u8 = 0x13;
+    /// A monster dies (`$413C`, `$43A2`); the player falls (`$58A0`).
+    pub const DEATH: u8 = 0x01;
+    /// An item is taken (`$A456`).
+    pub const TAKE: u8 = 0x1A;
+    /// In through a door (`$7842`).
+    pub const DOOR: u8 = 0x0B;
+    /// Out of a building (`$7AAC`).
+    pub const LEAVE: u8 = 0x08;
+    /// A thrown weapon (`$66A4`).
+    pub const THROW: u8 = 0x05;
+    /// The menu cursor (`$6226`).
+    pub const MENU: u8 = 0x06;
+    /// A menu choice: the short whoosh (`$6ABE`, same sample as the throw).
+    pub const CONFIRM: u8 = 0x07;
+    /// Magic (`$9212`): used for the victory.
+    pub const MAGIC: u8 = 0x0F;
+}
+
+/// Output samples per Amiga frame (the effects' lengths are counted in
+/// 50 Hz frames).
+const SAMPLES_PER_FRAME: usize = SAMPLE_RATE as usize / 50;
+/// Level of one Paula channel at volume 64 and `sfx_volume` 100.
+const SFX_GAIN: f32 = 0.5;
+
+/// One playing effect on a Paula channel.
+#[derive(Debug, Clone)]
+struct Voice {
+    data: std::sync::Arc<[f32]>,
+    pos: f64,
+    step: f64,
+    left: usize,
+    gain: f32,
+}
+
+/// One effect, ready to mix.
+#[derive(Debug, Clone)]
+struct Effect {
+    channel: usize,
+    data: std::sync::Arc<[f32]>,
+    step: f64,
+    samples: usize,
+    gain: f32,
+}
+
+/// The four Paula channels: a new effect on a channel replaces what it
+/// was playing (`$10ECE`); the sample repeats until its frames run out
+/// (`$10F2E`).
+#[derive(Debug, Clone, Default)]
+pub struct Sfx {
+    effects: Vec<Option<Effect>>,
+    voices: [Option<Voice>; 4],
+    /// `sfx_volume`, 0-100.
+    pub volume: u8,
+}
+
+impl Sfx {
+    pub fn new(sounds: &tol_amiga::sounds::Sounds, volume: u8) -> Sfx {
+        let effects = sounds
+            .list
+            .iter()
+            .map(|s| {
+                s.as_ref().map(|s| Effect {
+                    channel: s.channel as usize & 3,
+                    data: s.data.iter().map(|&b| b as f32 / 128.0).collect(),
+                    step: s.rate() / SAMPLE_RATE as f64,
+                    samples: s.frames as usize * SAMPLES_PER_FRAME,
+                    gain: s.volume as f32 / 64.0,
+                })
+            })
+            .collect();
+        Sfx {
+            effects,
+            voices: Default::default(),
+            volume,
+        }
+    }
+
+    pub fn has_sounds(&self) -> bool {
+        self.effects.iter().any(|e| e.is_some())
+    }
+
+    pub fn play(&mut self, n: u8) {
+        let Some(Some(e)) = self.effects.get(n as usize) else {
+            return;
+        };
+        if e.data.is_empty() {
+            return;
+        }
+        self.voices[e.channel] = Some(Voice {
+            data: e.data.clone(),
+            pos: 0.0,
+            step: e.step,
+            left: e.samples,
+            gain: e.gain,
+        });
+    }
+
+    /// Adds the effects to `out` (linear interpolation between the
+    /// sample points).
+    pub fn mix(&mut self, out: &mut [f32]) {
+        let master = SFX_GAIN * self.volume.min(100) as f32 / 100.0;
+        for slot in self.voices.iter_mut() {
+            let Some(v) = slot.as_mut() else { continue };
+            let n = v.data.len();
+            for o in out.iter_mut() {
+                if v.left == 0 {
+                    break;
+                }
+                let i = v.pos as usize % n;
+                let f = v.pos.fract() as f32;
+                let a = v.data[i];
+                let b = v.data[(i + 1) % n];
+                *o = (*o + (a + (b - a) * f) * v.gain * master).clamp(-1.0, 1.0);
+                v.pos += v.step;
+                if v.pos >= n as f64 {
+                    v.pos -= n as f64;
+                }
+                v.left -= 1;
+            }
+            if v.left == 0 {
+                *slot = None;
+            }
+        }
+    }
+}
+
 /// Load the NES driver from a ROM: the given file, or the usual search
 /// (`$TOL_ROM`, `~/.local/share/times-of-lore-remake/`, the program's
 /// folder, the current folder). Returns the driver and a status line.
@@ -152,25 +288,27 @@ pub fn load_rom(explicit: Option<&Path>) -> (Option<Driver>, Option<PathBuf>, St
     }
 }
 
-/// The SDL audio device that plays a [`Jukebox`].
+/// The SDL audio device that plays a [`Jukebox`] and the [`Sfx`].
 pub struct Music {
     device: Option<sdl2::audio::AudioDevice<Callback>>,
 }
 
-pub struct Callback(Jukebox);
+pub struct Callback(Jukebox, Sfx);
 
 impl sdl2::audio::AudioCallback for Callback {
     type Channel = f32;
     fn callback(&mut self, out: &mut [f32]) {
         self.0.render(out);
+        self.1.mix(out);
     }
 }
 
 impl Music {
-    /// Open the audio device. Without a driver, or when audio cannot be
-    /// opened, the game runs silently (a message explains why).
-    pub fn open(sdl: &sdl2::Sdl, jukebox: Jukebox) -> (Music, Option<String>) {
-        if !jukebox.has_music() {
+    /// Open the audio device. With neither music nor effects, or when
+    /// audio cannot be opened, the game runs silently (a message explains
+    /// why).
+    pub fn open(sdl: &sdl2::Sdl, jukebox: Jukebox, sfx: Sfx) -> (Music, Option<String>) {
+        if !jukebox.has_music() && !sfx.has_sounds() {
             return (Music { device: None }, None);
         }
         let opened = sdl.audio().and_then(|a| {
@@ -179,7 +317,7 @@ impl Music {
                 channels: Some(1),
                 samples: Some(1024),
             };
-            let mut jb = Some(jukebox);
+            let mut jb = Some((jukebox, sfx));
             a.open_playback(None, &spec, |got| {
                 if got.freq != SAMPLE_RATE as i32 {
                     eprintln!(
@@ -187,7 +325,8 @@ impl Music {
                         got.freq
                     );
                 }
-                Callback(jb.take().expect("one device"))
+                let (j, s) = jb.take().expect("one device");
+                Callback(j, s)
             })
         });
         match opened {
@@ -203,6 +342,17 @@ impl Music {
     pub fn set(&mut self, song: Option<Song>, settings: MusicSettings) {
         if let Some(d) = self.device.as_mut() {
             d.lock().0.set(song, settings);
+        }
+    }
+
+    /// Play effects (in order) at `volume` (0-100).
+    pub fn effects(&mut self, play: &[u8], volume: u8) {
+        if let Some(d) = self.device.as_mut() {
+            let mut cb = d.lock();
+            cb.1.volume = volume;
+            for &n in play {
+                cb.1.play(n);
+            }
         }
     }
 }
@@ -245,6 +395,68 @@ mod tests {
 
     fn rms(s: &[f32]) -> f32 {
         (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+    }
+
+    fn sounds() -> tol_amiga::sounds::Sounds {
+        let snd = |channel, len: usize, period, frames| {
+            Some(tol_amiga::sounds::Sound {
+                channel,
+                data: (0..len)
+                    .map(|i| if i % 8 < 4 { 100 } else { -100 })
+                    .collect(),
+                period,
+                volume: 64,
+                frames,
+            })
+        };
+        tol_amiga::sounds::Sounds {
+            list: vec![
+                None,
+                snd(0, 64, 400, 10),
+                snd(0, 64, 800, 5),
+                snd(1, 32, 400, 50),
+            ],
+        }
+    }
+
+    #[test]
+    fn effects_play_for_their_frames_and_follow_the_volume() {
+        let mut s = Sfx::new(&sounds(), 100);
+        assert!(s.has_sounds());
+        let mut buf = vec![0.0; SAMPLES_PER_FRAME * 12];
+        s.play(0); // silent entry
+        s.play(1);
+        s.mix(&mut buf);
+        let on = &buf[..SAMPLES_PER_FRAME * 10];
+        assert!(rms(on) > 0.2, "{}", rms(on));
+        assert!(
+            buf[SAMPLES_PER_FRAME * 10..].iter().all(|&x| x == 0.0),
+            "stops after 10 frames"
+        );
+        // Half the volume, half the level.
+        let mut half = Sfx::new(&sounds(), 50);
+        let mut b2 = vec![0.0; SAMPLES_PER_FRAME * 10];
+        half.play(1);
+        half.mix(&mut b2);
+        assert!((rms(&b2) / rms(on) - 0.5).abs() < 0.05);
+        // A new effect on the same channel replaces the old one; another
+        // channel mixes in.
+        let mut s = Sfx::new(&sounds(), 100);
+        s.play(1);
+        s.play(2);
+        s.play(3);
+        let mut b3 = vec![0.0; SAMPLES_PER_FRAME * 60];
+        s.mix(&mut b3);
+        assert!(s.voices.iter().all(|v| v.is_none()));
+        assert!(
+            rms(&b3[SAMPLES_PER_FRAME * 20..SAMPLES_PER_FRAME * 40]) > 0.1,
+            "channel 1 still on"
+        );
+        let mut silent = Sfx::new(&sounds(), 0);
+        let mut b4 = vec![0.0; 256];
+        silent.play(1);
+        silent.mix(&mut b4);
+        assert!(b4.iter().all(|&x| x == 0.0), "volume 0 is silent");
     }
 
     #[test]
