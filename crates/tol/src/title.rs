@@ -104,6 +104,7 @@ impl Game {
         self.attack = 0;
         self.visited.clear();
         self.play_ticks = 0;
+        self.hunger = crate::HUNGER_START;
         self.state = crate::State::default();
         let (x, y) = crate::DEFAULT_START;
         let (x, y) = crate::game::nearest_free(

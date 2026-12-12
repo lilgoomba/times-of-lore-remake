@@ -570,6 +570,8 @@ pub(crate) struct Game {
     quit: bool,
     /// The main menu is showing (the world waits behind it).
     pub(crate) title: bool,
+    /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
+    pub(crate) hunger: i32,
 }
 
 /// The combat rules for the current settings: Classic keeps the
@@ -586,6 +588,13 @@ pub(crate) fn combat_rules(s: &Settings) -> combat::Rules {
         trap_damage: d.trap_damage,
     }
 }
+
+/// The hunger counter at the start (`$1A6E`), the levels of the hunger
+/// messages and what a ration adds (`$19D2`).
+pub(crate) const HUNGER_START: i32 = 0x50;
+const HUNGER_HUNGRY: i32 = 0x3C;
+const HUNGER_STARVING: i32 = 0x20;
+const RATION: i32 = 0x48;
 
 /// Ticks after death before the game restarts from a save.
 const RESTART_TICKS: u32 = 150;
@@ -653,6 +662,7 @@ impl Game {
             autofight: args.autofight,
             quit: false,
             title: false,
+            hunger: HUNGER_START,
         };
         g.reset_objects();
         for &ty in &args.give {
@@ -742,6 +752,34 @@ impl Game {
         }
     }
 
+    /// Hunger (`$19D2`, every 64 passes): the counter drops; below
+    /// `0x3C` the player is hungry and eats a ration if there is one
+    /// (+`0x48`); while it is negative, starving costs 2 health.
+    fn hunger_step(&mut self) {
+        let mut c = self.hunger;
+        if c < 0 {
+            let h = self.combat.health();
+            self.combat.set_health(h - 2);
+        } else {
+            c -= 1;
+            if c >= HUNGER_HUNGRY {
+                self.hunger = c;
+                return;
+            }
+            self.state.say(if c < HUNGER_STARVING {
+                "You are starving!"
+            } else {
+                "You are hungry."
+            });
+        }
+        if self.items.food > 0 {
+            self.items.food -= 1;
+            c += RATION;
+            self.state.say("You eat some of your rations.");
+        }
+        self.hunger = c;
+    }
+
     /// Whether this tick is a pass of the Amiga main loop, when the
     /// world moves (every [`game::UPDATE_TICKS`] ticks).
     pub(crate) fn amiga_update(&self) -> bool {
@@ -770,7 +808,8 @@ impl Game {
                 let (tx, ty) = self.player.tile();
                 travel::town_at(&self.world, tx, ty).is_some()
             },
-            still,
+            // The Amiga heals only in the fed branch of `$19D2`.
+            still: still && self.hunger >= 0,
             character: self.character,
         }
     }
@@ -858,6 +897,7 @@ impl Game {
                 self.player = Player::new(x, y);
                 self.state = state;
                 self.combat.score = 0;
+                self.hunger = HUNGER_START;
                 self.state.say("You wake again where your journey began.");
             }
         }
@@ -1010,6 +1050,9 @@ impl Game {
                 },
             );
             self.combat_events(ev);
+            if self.combat.counter & 0x3F == 0 && self.combat.dead.is_none() {
+                self.hunger_step();
+            }
         }
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);

@@ -56,8 +56,9 @@ greeted, unlocked and quest flags are mapped into a fresh copy.
   Key, 8 re-points a talk record and clears an on-screen flag
   (`$B05A`, its part in the plot **[inferred]**), 9 makes the spy
   hostile (class 3).
-* **Ask about** (`$A784`): asking runs the answer's action; the game
-  forgets the keyword first. The remake does not forget keywords yet.
+* **Ask about** (`$A784`): asking forgets the keyword (`$B0D8` removes
+  it from the list `$12842`), learns the answer's keyword (`$B108`) and
+  then runs the answer's action. The remake does the same.
 * **Give** (`$A0xx` table): four gifts are matched by item and person:
   the Urn to the Prior (gold, castle open), the Tablet to the Regent,
   the Confession to the Warden (`$A1B4`: guards sent home, the Warden's

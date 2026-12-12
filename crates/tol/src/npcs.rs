@@ -317,7 +317,10 @@ impl People {
             .collect()
     }
 
-    /// "Ask about <keyword>" (`$A784`).
+    /// "Ask about <keyword>" (`$A784`). Once answered, the keyword is
+    /// forgotten (`$B0D8`) before the answer's own keyword is learned
+    /// (`$B108`) and its action runs, so each keyword is asked once
+    /// unless someone tells it again.
     pub fn ask(&mut self, mem: &dyn Memory, slot: usize, keyword: &str) -> Option<Said> {
         let t = mem.talk(slot)?;
         let line = t
@@ -326,6 +329,7 @@ impl People {
             .find(|tp| tp.keyword == keyword)?
             .answer
             .clone();
+        self.keywords.retain(|k| k != keyword);
         Some(self.say(&line))
     }
 
@@ -412,6 +416,10 @@ mod tests {
         assert_eq!(p.topics(&m, 6), vec!["Topic A".to_string()]);
         assert_eq!(p.ask(&m, 6, "Topic A").unwrap().0, "north");
         assert!(p.keywords.contains(&"Topic B".to_string()));
+        assert!(
+            !p.keywords.contains(&"Topic A".to_string()),
+            "an answered keyword is forgotten"
+        );
         assert_eq!(p.question(&m, 6).as_deref(), Some("boots?"));
         assert_eq!(p.answer(&mut m, 6, false).unwrap(), ("ok".into(), None));
         assert!(p.question(&m, 6).is_some(), "asked again after a no");

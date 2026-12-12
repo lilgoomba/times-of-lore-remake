@@ -383,6 +383,7 @@ impl Game {
             pack: self.items.pack.clone(),
             gold: self.items.gold,
             food: self.items.food,
+            hunger: Some(self.hunger),
             boots: self.items.boots,
             charges: (self.items.scroll_charges, self.items.potion_charges),
             dungeon: self.state.dungeon,
@@ -466,6 +467,7 @@ impl Game {
             p.gone = g.gone.contains(&p.slot);
         }
         self.people.keywords = g.keywords.clone();
+        self.hunger = g.hunger.unwrap_or(crate::HUNGER_START);
         self.restore_plot(g);
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
         self.state.dialogue = None;

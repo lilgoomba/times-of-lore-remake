@@ -70,6 +70,8 @@ pub struct SaveGame {
     pub pack: Vec<usize>,
     pub gold: u16,
     pub food: u16,
+    /// The hunger counter (`$1A6E`); `None` in older saves (a fresh one).
+    pub hunger: Option<i32>,
     pub boots: bool,
     /// Green Scroll and Brown Potion uses left.
     pub charges: (u8, u8),
@@ -114,6 +116,9 @@ impl SaveGame {
             s += &format!("pack = {}\n", list(&self.pack, ","));
         }
         s += &format!("gold = {}\nfood = {}\n", self.gold, self.food);
+        if let Some(h) = self.hunger {
+            s += &format!("hunger = {h}\n");
+        }
         s += &format!("boots = {}\n", u8::from(self.boots));
         s += &format!("charges = {},{}\n", self.charges.0, self.charges.1);
         if let Some(d) = self.dungeon {
@@ -192,6 +197,7 @@ impl SaveGame {
                 }
                 "gold" => g.gold = num(k, v)?.clamp(0, 65535) as u16,
                 "food" => g.food = num(k, v)?.clamp(0, 65535) as u16,
+                "hunger" => g.hunger = Some(num(k, v)?.clamp(-1000, 1000) as i32),
                 "boots" => g.boots = num(k, v)? != 0,
                 "charges" => {
                     let (a, b) = v.split_once(',').ok_or("charges: expected a,b")?;
@@ -287,6 +293,7 @@ mod tests {
             pack: vec![1],
             gold: 17,
             food: 2,
+            hunger: Some(41),
             boots: true,
             charges: (2, 3),
             dungeon: Some(2),

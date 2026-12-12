@@ -64,9 +64,11 @@ matters for the drop chance.
   joystick reads "no direction" (`$126E` table value 9) and no menu
   is open (`$19FA`). Standing still heals; the fire button does not
   matter.
-- **Food [code]:** every 64 ticks the food counter `$1A6E` drops by
-  1, which drives the hunger messages and auto-eating rations. This is
-  **not in `tol` yet** (no inventory).
+- **Food [code]:** every 64 ticks the food counter `$1A6E` (0x50 at
+  the start) drops by 1, which drives the hunger messages and
+  auto-eating rations. `tol` does the same (the counter is saved;
+  older saves start a fresh one). Walking from the start, the first
+  ration goes after about 80 s, then one every 4.6 minutes.
   - When the counter is negative (starving), health drops by 2.
   - Below `0x3C`: "You're hungry." Below `0x20`: "You're starving."
   - With rations (`$11242 > 0`): "Taking some rations…", one fewer

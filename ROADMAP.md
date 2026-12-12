@@ -77,17 +77,19 @@ Each step is checked against the Amiga original running in an emulator.
   player walks its 4 pixels a pass, with an NES-style walk ramp
   (Remastered) and double speed with the boots; no monsters spawn in
   towns (Remastered "Safe towns"); smooth up/down walking; full-brightness
-  intro and ending pictures (ST palettes)
+  intro and ending pictures (ST palettes); menus above the conversation
+  box; long messages wrap; an answered keyword is forgotten (`$A784`);
+  hunger and rations (`$19D2`)
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
-- [ ] **1. Story, details**: forget a keyword once its answer has run
-  (`$A784`); check every side quest against the emulator
+- [ ] **1. Story, details**: check every side quest against the emulator
 - [ ] **2. People**: the Amiga AI and day/night schedules (`$36A4`,
-  `$1E56`), guards and crimes against placed people (`$427E`, `$53BA`),
+  `$1E56`, decoded in [docs/npcs.md](docs/npcs.md#schedules-code), not
+  run yet), guards and crimes against placed people (`$427E`, `$53BA`),
   rumours at the inns, the temple skeletons' respawn (`$12EC`)
-- [ ] **3. Items, details**: hunger (`$19D2`), Examine descriptions,
+- [ ] **3. Items, details**: Examine descriptions,
   sounds (take `$1A`, hit `$13`, death `1`), the bed at the inn and the
   night's healing steps
 - [ ] **4. Interiors**: the exact exit rule (attribute 5 timer)
