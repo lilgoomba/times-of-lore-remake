@@ -1184,11 +1184,14 @@ impl Game {
         f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
         f.text(sx, 1, &status, [255, 220, 120]);
         draw_candle(f, f.w - 10, 11, self.combat.candle_burned());
-        self.draw_dialogue(f);
+        let rows = self.menu.top().map(|s| s.items.len());
+        self.menu.above = self.draw_dialogue(f, rows);
         if let Some((m, _)) = &self.state.message {
-            // Long messages (the inventory, story news) wrap upwards.
+            // Long messages (the inventory, story news) wrap upwards, up
+            // to half the screen.
             let lines = play::wrap(m, (f.w.saturating_sub(4) / 8).max(10));
-            let lines = &lines[lines.len().saturating_sub(4)..];
+            let cap = (f.h / 2 / 10).max(4);
+            let lines = &lines[..lines.len().min(cap)];
             let top = f.h.saturating_sub(10 * lines.len());
             f.fill_rect(
                 0,
@@ -2170,8 +2173,14 @@ mod tests {
         g.saves = None;
         g.settings_path = None;
         assert!(!Args::default().skips_title());
-        assert!(parse_args(&argv("--load 1")).unwrap().unwrap().skips_title());
-        assert!(parse_args(&argv("--do talk")).unwrap().unwrap().skips_title());
+        assert!(parse_args(&argv("--load 1"))
+            .unwrap()
+            .unwrap()
+            .skips_title());
+        assert!(parse_args(&argv("--do talk"))
+            .unwrap()
+            .unwrap()
+            .skips_title());
         g.show_title();
         assert_eq!(g.place(), audio::Place::Title);
         g.tick(Input { dx: 1, dy: 0 });
@@ -2191,7 +2200,10 @@ mod tests {
         assert_eq!(g.play_ticks, 1);
         g.open_menu(Page::Pause);
         let items = &g.menu.top().unwrap().items;
-        let i = items.iter().position(|i| i.action == menu::Action::ToTitle).unwrap();
+        let i = items
+            .iter()
+            .position(|i| i.action == menu::Action::ToTitle)
+            .unwrap();
         assert_eq!(items[i + 1].action, menu::Action::Quit, "above Quit");
         for _ in 0..i {
             g.menu_nav(Nav::Down);

@@ -158,6 +158,9 @@ pub struct Menu {
     /// Top-left corner for the main menu's first page (instead of the
     /// middle of the frame), and no darkening behind it.
     pub at: Option<(usize, usize)>,
+    /// Top edge of the conversation box: the menu goes above it, and the
+    /// box is not darkened.
+    pub above: Option<usize>,
 }
 
 impl Menu {
@@ -238,7 +241,14 @@ impl Menu {
         };
         const CW: usize = 6;
         const LH: usize = 10;
-        let max_rows = (f.h.saturating_sub(50) / LH).max(3);
+        let place = self
+            .at
+            .filter(|_| matches!(s.page, Page::Title | Page::NewGame));
+        let above = self.above.filter(|_| place.is_none());
+        let max_rows = match above {
+            Some(a) => (a.saturating_sub(12 + 26) / LH).max(2),
+            None => (f.h.saturating_sub(50) / LH).max(3),
+        };
         if s.sel < s.top {
             s.top = s.sel;
         }
@@ -253,14 +263,12 @@ impl Menu {
             .max(16);
         let w = (inner * CW + 20).min(f.w - 4);
         let h = rows * LH + 24;
-        let place = self
-            .at
-            .filter(|_| matches!(s.page, Page::Title | Page::NewGame));
-        let (x0, y0) = match place {
-            Some((x, y)) => (x.min(f.w.saturating_sub(w)), y.min(f.h.saturating_sub(h))),
-            None => ((f.w - w) / 2, (f.h.saturating_sub(h + 12)) / 2),
+        let (x0, y0) = match (place, above) {
+            (Some((x, y)), _) => (x.min(f.w.saturating_sub(w)), y.min(f.h.saturating_sub(h))),
+            (None, Some(a)) => ((f.w - w) / 2, a.saturating_sub(h + 2).max(10)),
+            (None, None) => ((f.w - w) / 2, (f.h.saturating_sub(h + 12)) / 2),
         };
-        if place.is_none() {
+        if place.is_none() && above.is_none() {
             dim(f);
         }
         f.fill_rect(x0, y0, w, h, [24, 20, 36]);

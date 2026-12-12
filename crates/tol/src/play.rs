@@ -847,13 +847,18 @@ impl Game {
 
     /// The dialogue box: the last line said, wrapped; a long speech is
     /// shown a page at a time while it stays up.
-    pub(crate) fn draw_dialogue(&self, f: &mut Frame) {
-        let Some((t, left)) = &self.state.dialogue else {
-            return;
-        };
+    /// Draws the conversation box; returns its top edge. With a menu
+    /// of `menu_rows` items open (a reply, the topics) the box leaves
+    /// room for it above (at least 4 rows of it).
+    pub(crate) fn draw_dialogue(&self, f: &mut Frame, menu_rows: Option<usize>) -> Option<usize> {
+        let (t, left) = self.state.dialogue.as_ref()?;
         let cols = (f.w.saturating_sub(12) / 8).max(10);
         let lines = wrap(t, cols);
-        let room = (f.h.saturating_sub(70) / 9).max(3);
+        let mut room = (f.h.saturating_sub(70) / 9).max(3);
+        if let Some(n) = menu_rows {
+            let menu_h = n.clamp(2, 4) * 10 + 24 + 4;
+            room = room.min((f.h.saturating_sub(24 + 10 + menu_h + 6) / 9).max(3));
+        }
         let pages = lines.len().div_ceil(room).max(1);
         let total = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
         let done = total.saturating_sub(*left) as usize;
@@ -876,6 +881,7 @@ impl Game {
                 [200, 180, 120],
             );
         }
+        Some(y0)
     }
 }
 
