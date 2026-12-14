@@ -5,8 +5,9 @@
 //! the game starts upstairs in the Eralan inn. The text is part of the
 //! pictures, read from the player's own disk.
 //!
-//! Confirm (Space, Return, pad A) turns the page; Esc or Start skips the
-//! story to the hero choice, and from there goes back to the main menu.
+//! Confirm (Space, Return, pad A) turns the page; Esc or B/Start skips
+//! the story to the hero choice, and from there goes back to the main
+//! menu.
 
 use crate::audio::Place;
 use crate::menu::{Nav, Page};
@@ -113,15 +114,20 @@ impl Game {
         // A hint under the picture when there is room.
         let bottom = y0 + (p.h as f64 * s) as usize;
         if f.h >= bottom + 10 {
+            use crate::controls::Prompt;
+            let (ok, back) = (self.prompt(Prompt::Attack), self.prompt(Prompt::Back));
             let hint = match i.page {
-                CHOOSE => "Left/Right choose   Space/Enter select   Esc back",
-                p if p < CHOOSE => "Space/Enter next   Esc skip",
-                _ => "Space/Enter begin   Esc back",
+                CHOOSE => format!(
+                    "{} choose   {ok} select   {back} back",
+                    self.prompt(Prompt::Change)
+                ),
+                p if p < CHOOSE => format!("{ok} next   {back} skip"),
+                _ => format!("{ok} begin   {back} back"),
             };
             f.text(
                 f.w.saturating_sub(hint.len() * 6) / 2,
                 bottom + (f.h - bottom).saturating_sub(8) / 2,
-                hint,
+                &hint,
                 [150, 140, 170],
             );
         }

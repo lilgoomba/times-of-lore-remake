@@ -6,12 +6,14 @@
 
 mod audio;
 mod combat;
+mod controls;
 mod ending;
 mod game;
 mod intro;
 mod items;
 mod menu;
 mod npcs;
+mod pad;
 mod play;
 mod qol;
 mod romfont;
@@ -62,7 +64,8 @@ OPTIONS:
     --do <list>           With --screenshot: run commands (talk, take, use:N,
                           say:N, attack, wait:N) after walking
     --menu <page>         With --screenshot: open a menu (command, pause, save,
-                          load, travel, settings, inn, title, newgame), or
+                          load, travel, settings, controller, inn, title,
+                          newgame), or
                           intro[:N] for page N of the new-game intro (0-6
                           story, 7 hero choice, 8-10 the heroes)
     --load <slot>         Start from a saved game (1-8, quick or inn)
@@ -76,6 +79,8 @@ OPTIONS:
     --settings            Print the settings file path and contents, then exit
     --song <name>         Play this Amiga song all the time (title,
                           story:1-8, ending:1-2)
+    --pad <name>          With --screenshot: show the button prompts of this
+                          controller (e.g. \"PS5 Controller\")
     -h, --help            Print this help
     -V, --version         Print the version and exit
 
@@ -125,6 +130,8 @@ struct Args {
     config: Option<PathBuf>,
     print_settings: bool,
     song: Option<audio::Song>,
+    /// `--pad NAME`: screenshots show the prompts of this controller.
+    pad: Option<String>,
     /// `--menu intro[:N]`: show this page of the new-game intro.
     intro: Option<usize>,
     autofight: bool,
@@ -298,6 +305,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 a.sets.push((k.trim().to_string(), v.to_string()));
             }
             "--config" => a.config = Some(val()?.into()),
+            "--pad" => a.pad = Some(val()?),
             "--song" => {
                 let v = val()?;
                 a.song = Some(
@@ -603,6 +611,14 @@ pub(crate) struct Game {
     quit: bool,
     /// The main menu is showing (the world waits behind it).
     pub(crate) title: bool,
+    /// The device last used, for the button prompts.
+    pub(crate) device: pad::Device,
+    /// The name of the controller in use, if one is connected.
+    pub(crate) pad_name: Option<String>,
+    /// Settings > Controller is waiting for a button for this action.
+    pub(crate) rebinding: Option<pad::Action>,
+    /// A rumble for the controller, taken by the main loop.
+    pub(crate) rumble: Option<pad::Rumble>,
     /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
     pub(crate) hunger: i32,
     /// Sound effects to play (`audio::sfx`), taken by the main loop.
@@ -696,6 +712,10 @@ impl Game {
             talk_flags: npcs::Flags::default(),
             ending: None,
             intro: None,
+            device: pad::Device::Keyboard,
+            pad_name: None,
+            rebinding: None,
+            rumble: None,
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,
@@ -918,8 +938,15 @@ impl Game {
             match e {
                 combat::Event::Message(m) => self.state.say(m),
                 combat::Event::Dropped(x, y) => self.monster_drop(x, y),
-                combat::Event::PlayerHit | combat::Event::MonsterHit => self.sound(audio::sfx::HIT),
-                combat::Event::Died => self.sound(audio::sfx::DEATH),
+                combat::Event::PlayerHit => {
+                    self.sound(audio::sfx::HIT);
+                    self.rumble(pad::RUMBLE_HIT);
+                }
+                combat::Event::MonsterHit => self.sound(audio::sfx::HIT),
+                combat::Event::Died => {
+                    self.sound(audio::sfx::DEATH);
+                    self.rumble(pad::RUMBLE_DEATH);
+                }
                 combat::Event::MonsterKilled(_) => {
                     self.sound(audio::sfx::DEATH);
                     let m = format!("Your score is {} points.", self.combat.score);
@@ -1212,6 +1239,7 @@ impl Game {
     /// The whole picture: the world (in the Amiga's small window with the
     /// classic view), the status line, the message line and any menu.
     fn draw(&mut self, f: &mut Frame) {
+        self.menu.hint = Some(self.menu_hint());
         if self.intro.is_some() {
             self.draw_intro(f);
             return;
@@ -1507,7 +1535,12 @@ fn message_frame(lines: &[String]) -> Frame {
     for (i, l) in lines.iter().enumerate() {
         f.text(8, 24 + i * 10, l, [220, 220, 220]);
     }
-    f.text(8, f.h - 14, "Press Esc to quit.", [160, 160, 160]);
+    f.text(
+        8,
+        f.h - 14,
+        "Press Esc (or Start on a controller) to quit.",
+        [160, 160, 160],
+    );
     f
 }
 
@@ -1655,6 +1688,10 @@ fn main() -> ExitCode {
                     Some(slot) => g.save_to(slot),
                     None => {}
                 }
+                if let Some(n) = &args.pad {
+                    g.device = pad::Device::Pad(pad::Family::from_name(n));
+                    g.pad_name = Some(n.clone());
+                }
                 if let Some(n) = args.intro {
                     g.show_title();
                     g.start_intro();
@@ -1667,6 +1704,10 @@ fn main() -> ExitCode {
                         g.show_title();
                         g.open_menu(p);
                     } else if matches!(p, Page::Pause | Page::Command) {
+                        g.open_menu(p);
+                    } else if p == Page::Gamepad {
+                        g.open_menu(Page::Pause);
+                        g.open_menu(Page::Settings);
                         g.open_menu(p);
                     } else {
                         g.open_menu(Page::Pause);
@@ -1793,27 +1834,187 @@ struct Controls {
     right: bool,
     up: bool,
     down: bool,
+    /// The D-pad of the controller in use.
     pad: Input,
+    /// Its left stick.
     stick: (i16, i16),
+    /// Stick dead zone, percent.
+    deadzone: u8,
 }
 
 impl Controls {
+    /// Keyboard, D-pad and stick together: the stick in eight directions
+    /// outside its dead zone (`pad::stick_dir`), like the Amiga joystick.
     fn input(&self) -> Input {
-        const DEAD: i16 = 12000;
-        let axis = |neg: bool, pos: bool, pad: i32, stick: i16| {
+        let st = pad::stick_dir(self.stick.0, self.stick.1, self.deadzone);
+        let axis = |neg: bool, pos: bool, pad: i32, stick: i32| {
             let k = i32::from(pos) - i32::from(neg);
-            let s = if stick < -DEAD {
-                -1
-            } else if stick > DEAD {
-                1
-            } else {
-                0
-            };
-            (k + pad + s).signum()
+            (k + pad + stick).signum()
         };
         Input {
-            dx: axis(self.left, self.right, self.pad.dx, self.stick.0),
-            dy: axis(self.up, self.down, self.pad.dy, self.stick.1),
+            dx: axis(self.left, self.right, self.pad.dx, st.dx),
+            dy: axis(self.up, self.down, self.pad.dy, st.dy),
+        }
+    }
+
+    /// Lets go of everything the controller was holding (unplugged, or
+    /// another controller took over).
+    fn release_pad(&mut self) {
+        self.pad = Input::default();
+        self.stick = (0, 0);
+    }
+
+    /// The menu direction held on the controller (D-pad first).
+    fn pad_nav(&self) -> Option<Nav> {
+        match (self.pad.dx, self.pad.dy) {
+            (_, -1) => Some(Nav::Up),
+            (_, 1) => Some(Nav::Down),
+            (-1, _) => Some(Nav::Left),
+            (1, _) => Some(Nav::Right),
+            _ => pad::stick_nav(self.stick.0, self.stick.1, self.deadzone),
+        }
+    }
+}
+
+/// SDL hints for controllers, set before SDL starts (a hint given in the
+/// environment wins): HIDAPI drivers for PlayStation, Switch Pro, Xbox
+/// and Steam Deck pads (rumble and the right names), rumble on Bluetooth
+/// PlayStation pads, and pad events while the window is not focused.
+fn controller_hints() {
+    for (h, v) in [
+        ("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1"),
+        ("SDL_JOYSTICK_HIDAPI", "1"),
+        ("SDL_JOYSTICK_HIDAPI_PS4", "1"),
+        ("SDL_JOYSTICK_HIDAPI_PS5", "1"),
+        ("SDL_JOYSTICK_HIDAPI_PS4_RUMBLE", "1"),
+        ("SDL_JOYSTICK_HIDAPI_PS5_RUMBLE", "1"),
+        ("SDL_JOYSTICK_HIDAPI_SWITCH", "1"),
+        ("SDL_JOYSTICK_HIDAPI_XBOX", "1"),
+        ("SDL_JOYSTICK_HIDAPI_STEAMDECK", "1"),
+    ] {
+        if std::env::var_os(h).is_none() {
+            sdl2::hint::set(h, v);
+        }
+    }
+}
+
+/// Where controller mappings are read from, in order (later files win
+/// for the same controller): the community `gamecontrollerdb.txt`
+/// shipped beside the program (the AppImage has it in
+/// `usr/share/times-of-lore-remake/`), then the player's own
+/// `~/.config/times-of-lore-remake/gamecontrollerdb.txt`, then
+/// `$SDL_GAMECONTROLLERCONFIG_FILE`.
+fn mapping_files() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        v.push(dir.join("../share/times-of-lore-remake/gamecontrollerdb.txt"));
+        v.push(dir.join("gamecontrollerdb.txt"));
+    }
+    if let Some(d) = settings::config_dir() {
+        v.push(d.join("gamecontrollerdb.txt"));
+    }
+    if let Some(f) = std::env::var_os("SDL_GAMECONTROLLERCONFIG_FILE") {
+        v.push(PathBuf::from(f));
+    }
+    v
+}
+
+/// The open controllers; the one used last drives the game.
+struct Pads {
+    sys: Option<sdl2::GameControllerSubsystem>,
+    open: Vec<sdl2::controller::GameController>,
+    active: Option<u32>,
+    /// Triggers past half travel (they act as buttons).
+    triggers: [bool; 2],
+    repeat: pad::Repeat,
+}
+
+impl Pads {
+    fn new(sdl: &sdl2::Sdl) -> Pads {
+        let sys = sdl.game_controller().ok();
+        if let Some(gc) = &sys {
+            let mut n = 0;
+            for f in mapping_files().iter().filter(|f| f.is_file()) {
+                match gc.load_mappings(f) {
+                    Ok(k) => n += k,
+                    Err(e) => eprintln!("tol: {}: {e}", f.display()),
+                }
+            }
+            // SDL read $SDL_GAMECONTROLLERCONFIG at start; give it the last
+            // word over the files.
+            if let Ok(env) = std::env::var("SDL_GAMECONTROLLERCONFIG") {
+                for line in env.lines().filter(|l| !l.trim().is_empty()) {
+                    let _ = gc.add_mapping(line.trim());
+                }
+            }
+            if n > 0 {
+                eprintln!("tol: {n} controller mappings loaded");
+            }
+        }
+        Pads {
+            sys,
+            open: Vec::new(),
+            active: None,
+            triggers: [false; 2],
+            repeat: pad::Repeat::default(),
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<&sdl2::controller::GameController> {
+        self.open.iter().find(|c| c.instance_id() == id)
+    }
+
+    fn name(&self, id: u32) -> Option<String> {
+        self.get(id).map(|c| c.name())
+    }
+
+    /// A device index was plugged in.
+    fn add(&mut self, index: u32) -> Option<String> {
+        let c = self.sys.as_ref()?.open(index).ok()?;
+        if self.get(c.instance_id()).is_some() {
+            return None;
+        }
+        let name = c.name();
+        if self.active.is_none() {
+            self.active = Some(c.instance_id());
+        }
+        self.open.push(c);
+        Some(name)
+    }
+
+    /// An instance was unplugged; true if it was the one in use.
+    fn remove(&mut self, id: u32) -> bool {
+        self.open.retain(|c| c.instance_id() != id);
+        if self.active == Some(id) {
+            self.active = self.open.first().map(|c| c.instance_id());
+            self.triggers = [false; 2];
+            self.repeat.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Input from `id`: it becomes the controller in use. True if it
+    /// took over from another one (whose held state must be dropped).
+    fn use_pad(&mut self, id: u32) -> bool {
+        if self.active == Some(id) {
+            return false;
+        }
+        self.active = Some(id);
+        self.triggers = [false; 2];
+        self.repeat.reset();
+        true
+    }
+
+    fn rumble(&mut self, r: pad::Rumble) {
+        let Some(id) = self.active else { return };
+        if let Some(c) = self.open.iter_mut().find(|c| c.instance_id() == id) {
+            // Pads without motors just say no.
+            let _ = c.set_rumble(r.low, r.high, r.ms);
         }
     }
 }
@@ -1872,16 +2073,19 @@ fn run_window(
     jukebox: audio::Jukebox,
     forced_song: Option<audio::Song>,
 ) -> Result<(), String> {
-    use sdl2::controller::{Axis, Button};
+    use sdl2::controller::Axis;
     use sdl2::event::Event;
     use sdl2::keyboard::Keycode;
     use sdl2::pixels::PixelFormatEnum;
     use sdl2::video::FullscreenType;
 
+    controller_hints();
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    let gc = sdl.game_controller().ok();
-    let mut pads = Vec::new();
+    let mut pads = Pads::new(&sdl);
+    let mut rebind_since: Option<std::time::Instant> = None;
+    let mut fullscreen = settings.fullscreen;
+    let started = std::time::Instant::now();
     let (vw, vh) = settings.view.frame_size();
     let scale = settings.scale;
     let mut window = video.window("Times of Lore remake", vw as u32 * scale, vh as u32 * scale);
@@ -1957,6 +2161,13 @@ fn run_window(
                         }
                         continue;
                     };
+                    g.device = pad::Device::Keyboard;
+                    if g.rebinding.is_some() {
+                        if keys.pause.contains(&k) {
+                            g.cancel_rebind();
+                        }
+                        continue;
+                    }
                     if keys.left.contains(&k) {
                         ctl.left = true;
                     }
@@ -2020,56 +2231,116 @@ fn run_window(
                     }
                 }
                 Event::ControllerDeviceAdded { which, .. } => {
-                    if let Some(gc) = &gc {
-                        if let Ok(p) = gc.open(which) {
-                            pads.push(p);
+                    if let Some(name) = pads.add(which) {
+                        eprintln!("tol: controller connected: {name}");
+                        if let Some(g) = &mut game {
+                            if g.pad_name.is_none() {
+                                g.pad_name = Some(name);
+                            }
                         }
                     }
                 }
-                Event::ControllerButtonDown { button, .. }
-                | Event::ControllerButtonUp { button, .. } => {
+                Event::ControllerDeviceRemoved { which, .. } => {
+                    let name = pads.name(which).unwrap_or_default();
+                    if pads.remove(which) {
+                        eprintln!("tol: controller disconnected: {name}");
+                        ctl.release_pad();
+                        if let Some(g) = &mut game {
+                            g.pad_name = pads.active.and_then(|id| pads.name(id));
+                            g.pad_lost();
+                        }
+                    }
+                }
+                Event::ControllerButtonDown { which, button, .. }
+                | Event::ControllerButtonUp { which, button, .. } => {
                     let down = matches!(ev, Event::ControllerButtonDown { .. });
+                    if !down && pads.active != Some(which) {
+                        continue;
+                    }
+                    if pads.use_pad(which) {
+                        ctl.release_pad();
+                    }
+                    let Some(b) = pad::Button::from_name(&button.string()) else {
+                        continue;
+                    };
                     let v = i32::from(down);
-                    match button {
-                        Button::DPadLeft => ctl.pad.dx = -v,
-                        Button::DPadRight => ctl.pad.dx = v,
-                        Button::DPadUp => ctl.pad.dy = -v,
-                        Button::DPadDown => ctl.pad.dy = v,
+                    match b {
+                        pad::Button::DPadLeft => ctl.pad.dx = -v,
+                        pad::Button::DPadRight => ctl.pad.dx = v,
+                        pad::Button::DPadUp => ctl.pad.dy = -v,
+                        pad::Button::DPadDown => ctl.pad.dy = v,
                         _ => {}
                     }
-                    let Some(g) = &mut game else { continue };
+                    let Some(g) = &mut game else {
+                        // The "missing files" screen.
+                        if down && matches!(b, pad::Button::Start | pad::Button::B) {
+                            break 'main;
+                        }
+                        continue;
+                    };
                     if !down {
                         continue;
                     }
-                    // NES layout (QoL item 3): A attack, B command menu,
-                    // Start pause / game options.
-                    if g.menu.is_open() || g.intro.is_some() {
-                        let n = match button {
-                            Button::DPadUp => Some(Nav::Up),
-                            Button::DPadDown => Some(Nav::Down),
-                            Button::DPadLeft => Some(Nav::Left),
-                            Button::DPadRight => Some(Nav::Right),
-                            Button::A => Some(Nav::Confirm),
-                            Button::B | Button::Start => Some(Nav::Back),
-                            _ => None,
-                        };
-                        if let Some(n) = n {
-                            g.menu_nav(n);
+                    let name = pads.name(which).unwrap_or_default();
+                    g.device = pad::Device::Pad(pad::Family::from_name(&name));
+                    g.pad_name = Some(name);
+                    // In menus the D-pad goes through the key repeat below.
+                    let in_menu = g.menu.is_open() || g.intro.is_some();
+                    if b.dpad().is_none() || g.rebinding.is_some() || !in_menu {
+                        g.pad_button(b);
+                    }
+                }
+                Event::ControllerAxisMotion {
+                    which, axis, value, ..
+                } => {
+                    let dz = game.as_ref().map_or(25, |g| g.settings.stick_deadzone);
+                    let strong = match axis {
+                        Axis::TriggerLeft | Axis::TriggerRight => value > 16000,
+                        Axis::LeftX | Axis::LeftY => {
+                            i32::from(value).abs() > 32767 * i32::from(dz) / 100
                         }
-                    } else {
-                        match button {
-                            Button::A => g.attack(),
-                            Button::B => g.open_menu(Page::Command),
-                            Button::Start => g.open_menu(Page::Pause),
-                            _ => {}
+                        _ => false,
+                    };
+                    if pads.active != Some(which) {
+                        // An idle pad's noise does not take over.
+                        if !strong {
+                            continue;
+                        }
+                        pads.use_pad(which);
+                        ctl.release_pad();
+                    }
+                    match axis {
+                        Axis::LeftX => ctl.stick.0 = value,
+                        Axis::LeftY => ctl.stick.1 = value,
+                        Axis::TriggerLeft | Axis::TriggerRight => {
+                            let i = usize::from(axis == Axis::TriggerRight);
+                            let was = pads.triggers[i];
+                            // Press past half travel, release under a quarter.
+                            let now = if was { value > 8000 } else { value > 16000 };
+                            pads.triggers[i] = now;
+                            if now && !was {
+                                if let Some(g) = &mut game {
+                                    let name = pads.name(which).unwrap_or_default();
+                                    g.device = pad::Device::Pad(pad::Family::from_name(&name));
+                                    g.pad_button(if i == 0 {
+                                        pad::Button::LeftTrigger
+                                    } else {
+                                        pad::Button::RightTrigger
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if strong {
+                        if let Some(g) = &mut game {
+                            if matches!(axis, Axis::LeftX | Axis::LeftY) {
+                                let name = pads.name(which).unwrap_or_default();
+                                g.device = pad::Device::Pad(pad::Family::from_name(&name));
+                            }
                         }
                     }
                 }
-                Event::ControllerAxisMotion { axis, value, .. } => match axis {
-                    Axis::LeftX => ctl.stick.0 = value,
-                    Axis::LeftY => ctl.stick.1 = value,
-                    _ => {}
-                },
                 _ => {}
             }
             if let Event::KeyDown {
@@ -2132,6 +2403,37 @@ fn run_window(
         if let Some(g) = &mut game {
             let play = std::mem::take(&mut g.sfx);
             music.effects(&play, g.settings.sfx_volume);
+        }
+        if let Some(g) = &mut game {
+            ctl.deadzone = g.settings.stick_deadzone;
+            // Menus: the D-pad and stick with key repeat.
+            let ms = started.elapsed().as_millis() as u64;
+            let in_menu = (g.menu.is_open() || g.intro.is_some()) && g.rebinding.is_none();
+            let dir = if in_menu { ctl.pad_nav() } else { None };
+            if let Some(n) = pads.repeat.update(dir, ms) {
+                g.menu_nav(n);
+            }
+            // The rebind screen gives up after a while.
+            if g.rebinding.is_some() {
+                let t = *rebind_since.get_or_insert_with(std::time::Instant::now);
+                if t.elapsed().as_millis() as u64 > controls::REBIND_WAIT_MS {
+                    g.cancel_rebind();
+                }
+            } else {
+                rebind_since = None;
+            }
+            if let Some(r) = g.rumble.take() {
+                pads.rumble(r);
+            }
+            // Fullscreen changed in the settings menu (F11 toggles too).
+            if g.settings.fullscreen != fullscreen {
+                fullscreen = g.settings.fullscreen;
+                let _ = canvas.window_mut().set_fullscreen(if fullscreen {
+                    FullscreenType::Desktop
+                } else {
+                    FullscreenType::Off
+                });
+            }
         }
         let img = match &mut game {
             Some(g) => {
@@ -2728,11 +3030,17 @@ mod tests {
     fn controls_merge() {
         let mut c = Controls {
             left: true,
+            deadzone: 25,
             ..Default::default()
         };
         assert_eq!(c.input(), Input { dx: -1, dy: 0 });
+        c.stick = (2000, -3000);
+        assert_eq!(c.input(), Input { dx: -1, dy: 0 }, "inside the dead zone");
         c.stick = (0, 30000);
         assert_eq!(c.input(), Input { dx: -1, dy: 1 });
+        assert_eq!(c.pad_nav(), Some(Nav::Down));
+        c.release_pad();
+        assert_eq!(c.pad_nav(), None);
         c.right = true;
         c.left = false;
         c.pad.dx = -1;

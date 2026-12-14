@@ -127,11 +127,18 @@ pub struct Settings {
     pub sfx_volume: u8,
     // [keys]: SDL key names, comma separated
     pub keys: Keys,
+    // [gamepad]: controller mapping names (crate::pad), dead zone, rumble
+    pub pad: crate::pad::Bindings,
+    /// Percent of full stick travel ignored around the centre.
+    pub stick_deadzone: u8,
+    pub rumble: bool,
+    /// `auto` (from the connected pad), `xbox`, `playstation`, `nintendo`.
+    pub pad_prompts: &'static str,
 }
 
 /// Keyboard bindings as SDL key names (e.g. `Up`, `W`, `Space`,
-/// `Return`, `F5`). The gamepad is fixed for now: A attacks, B opens the
-/// command menu, Start pauses (NES QoL item 3).
+/// `Return`, `F5`). The gamepad has its own, [`crate::pad::Bindings`]
+/// (the `[gamepad]` section, `pad_*` keys).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keys {
     pub up: String,
@@ -183,6 +190,10 @@ impl Default for Settings {
             music_volume: 80,
             sfx_volume: 80,
             keys: Keys::default(),
+            pad: crate::pad::Bindings::default(),
+            stick_deadzone: 25,
+            rumble: true,
+            pad_prompts: "auto",
         }
     }
 }
@@ -230,7 +241,21 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "keys", key: "pause", label: "Key: pause", options: &[], help: "" },
     Entry { section: "keys", key: "quick_save", label: "Key: quick save", options: &[], help: "" },
     Entry { section: "keys", key: "quick_load", label: "Key: quick load", options: &[], help: "" },
+    Entry { section: "gamepad", key: "stick_deadzone", label: "Stick dead zone", options: DEADZONES, help: "percent of stick travel ignored around the centre (raise it if the hero drifts)" },
+    Entry { section: "gamepad", key: "rumble", label: "Rumble", options: ON_OFF, help: "the controller rumbles when you are hit or die" },
+    Entry { section: "gamepad", key: "pad_prompts", label: "Button names", options: PROMPTS, help: "button names in prompts: auto (from the pad), xbox, playstation or nintendo" },
+    Entry { section: "gamepad", key: "pad_attack", label: "Pad: attack / select", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_command", label: "Pad: command / back", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_pause", label: "Pad: pause", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_inventory", label: "Pad: inventory", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_talk", label: "Pad: talk", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_take", label: "Pad: take", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_quick_save", label: "Pad: quick save", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_quick_load", label: "Pad: quick load", options: &[], help: "" },
 ];
+
+const DEADZONES: &[&str] = &["10", "15", "20", "25", "30", "35", "40", "50"];
+const PROMPTS: &[&str] = &["auto", "xbox", "playstation", "nintendo"];
 
 fn on_off(b: bool) -> String {
     if b { "on" } else { "off" }.into()
@@ -270,6 +295,10 @@ impl Settings {
     pub fn with_classic_rules(&self) -> Settings {
         Settings {
             keys: self.keys.clone(),
+            pad: self.pad.clone(),
+            stick_deadzone: self.stick_deadzone,
+            rumble: self.rumble,
+            pad_prompts: self.pad_prompts,
             scale: self.scale,
             fullscreen: self.fullscreen,
             music: self.music,
@@ -283,6 +312,10 @@ impl Settings {
     pub fn with_remastered_rules(&self) -> Settings {
         Settings {
             keys: self.keys.clone(),
+            pad: self.pad.clone(),
+            stick_deadzone: self.stick_deadzone,
+            rumble: self.rumble,
+            pad_prompts: self.pad_prompts,
             scale: self.scale,
             fullscreen: self.fullscreen,
             music: self.music,
@@ -336,7 +369,10 @@ impl Settings {
             "pause" => k.pause.clone(),
             "quick_save" => k.quick_save.clone(),
             "quick_load" => k.quick_load.clone(),
-            _ => return None,
+            "stick_deadzone" => self.stick_deadzone.to_string(),
+            "rumble" => on_off(self.rumble),
+            "pad_prompts" => self.pad_prompts.into(),
+            _ => self.pad.value(crate::pad::Action::from_key(key)?),
         })
     }
 
@@ -412,7 +448,25 @@ impl Settings {
                 };
                 *slot = v.to_string();
             }
-            _ => return Err(format!("unknown setting {key:?}")),
+            "stick_deadzone" => {
+                self.stick_deadzone = v
+                    .parse()
+                    .ok()
+                    .filter(|n| (5..=90).contains(n))
+                    .ok_or_else(|| format!("expected 5-90, got {v:?}"))?
+            }
+            "rumble" => self.rumble = parse_bool(v)?,
+            "pad_prompts" => {
+                let l = v.to_ascii_lowercase();
+                self.pad_prompts = PROMPTS
+                    .iter()
+                    .find(|p| **p == l)
+                    .ok_or_else(|| format!("expected {}, got {v:?}", PROMPTS.join(", ")))?
+            }
+            _ => match crate::pad::Action::from_key(key) {
+                Some(a) => self.pad.set(a, v)?,
+                None => return Err(format!("unknown setting {key:?}")),
+            },
         }
         Ok(())
     }
@@ -466,7 +520,10 @@ impl Settings {
                 section = e.section;
                 out.push_str(&format!("\n[{section}]\n"));
                 if section == "keys" {
-                    out.push_str("# SDL key names, comma separated. Gamepad: A attack, B command menu, Start pause.\n");
+                    out.push_str("# SDL key names, comma separated.\n");
+                }
+                if section == "gamepad" {
+                    out.push_str("# Buttons by their SDL mapping names, comma separated (none for no button):\n# a b x y back start guide leftshoulder rightshoulder lefttrigger righttrigger\n# leftstick rightstick misc1 paddle1-4 touchpad. a is the bottom face button\n# (Cross on PlayStation; on Nintendo pads the button labelled A). The D-pad and\n# left stick always move. Settings > Controller rebinds them in the game.\n");
                 }
             }
             if !e.help.is_empty() {
@@ -562,6 +619,11 @@ mod tests {
         let mut s = Settings::classic();
         s.music_volume = 30;
         s.keys.attack = "X".into();
+        s.pad
+            .rebind(crate::pad::Action::Talk, crate::pad::Button::LeftTrigger);
+        s.stick_deadzone = 40;
+        s.rumble = false;
+        s.pad_prompts = "nintendo";
         let (t, w) = Settings::parse(&s.to_ini());
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(t, s);

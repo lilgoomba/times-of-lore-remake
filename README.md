@@ -20,7 +20,9 @@ A faithful re-creation of the Amiga game, with the conveniences a modern
 player expects:
 
 - **Save anywhere**: multiple save slots at any time, plus quick save/load.
-- **Remappable controls**: keyboard and gamepad, fully rebindable.
+- **Remappable controls**: keyboard (`settings.ini`) and controller
+  (Settings > Controller in the game, or `settings.ini`); every screen
+  works with a controller alone ([docs/controller.md](docs/controller.md)).
 - **Scaling and filters**: integer scaling, fullscreen, optional smoothing
   or CRT-style filters.
 - **Quality-of-life from the NES version**, picked from
@@ -139,21 +141,33 @@ SDL2 is bundled. If FUSE is unavailable, run with
 
 ### `tol` keys and options
 
-Default keys (change them in `settings.ini`, section `[keys]`):
+Default keys and buttons (keys: `settings.ini` `[keys]`; buttons:
+Settings > Controller, or `settings.ini` `[gamepad]`). Buttons are named
+by position on an Xbox pad; PlayStation: A = Cross, B = Circle, X =
+Square, Y = Triangle, View = Share/Create, Menu = Options, LB/RB = L1/R1;
+Nintendo pads use their own labels (A, B, X, Y, -, +, L, R).
 
-| Key | Gamepad | Action |
+| Key | Controller | Action |
 | --- | --- | --- |
-| Arrows / WASD | d-pad, left stick | walk (8 directions) |
+| Arrows / WASD | D-pad, left stick | walk (8 directions) |
 | Space / Left Ctrl | A | attack: strike the first monster up to 2 tiles in front |
 | Return / Tab | B | command menu (talk, examine, inventory, drop, take, use, give, game options) |
-| Esc / P | Start | pause: resume, save, load, fast travel, settings, quit to main menu, quit |
-| F5 / F9 | | quick save / quick load |
-| F11 | | fullscreen |
+| Esc / P | Start (Menu) | pause: resume, save, load, fast travel, settings, quit to main menu, quit |
+| | Back (View) | inventory |
+| | X | talk |
+| | Y | take |
+| F5 / F9 | LB / RB | quick save / quick load |
+| F11 | | fullscreen (also Settings > Fullscreen) |
 | F12 | | save a PNG screenshot (`tol-NNN.png`) |
 | 1 2 3, C, F1 | | debug: player character, collision on/off, show collision |
 
-In menus: Up/Down choose, Left/Right change a setting, Return/Space (A)
-select, Esc (B) go back.
+In menus: Up/Down (D-pad, left stick; held = repeat) choose, Left/Right
+(D-pad, LB/RB) change a setting, Return/Space (A) select, Esc (B or
+Start) go back. Prompts at the bottom of each menu name the keys, or the
+buttons of the controller in use (Xbox, PlayStation or Nintendo names),
+switching as soon as the other is used. Controllers can be plugged in
+and out while playing; the one used last is in charge, and unplugging it
+mid-game pauses. See [docs/controller.md](docs/controller.md).
 
 `tol` opens on the main menu. Any option that places you or runs moves
 (`--load`, `--pos`, `--inside`, `--area`, `--travel`, `--do`, `--walk`,
@@ -172,7 +186,7 @@ tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--s
     [--classic] [--set KEY=VALUE] [--config FILE] [--settings] [--load SLOT]
     [--screenshot FILE [--walk DX,DY --frames N | --route LIST] [--menu PAGE]
                        [--travel TOWN] [--save-to SLOT] [--autofight]]
-    [--score N] [--health N] [--song NAME] [--info] [--version]
+    [--score N] [--health N] [--song NAME] [--pad NAME] [--info] [--version]
 ```
 
 **Settings** live in `~/.config/times-of-lore-remake/settings.ini`

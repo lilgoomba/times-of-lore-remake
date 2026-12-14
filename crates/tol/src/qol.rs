@@ -38,9 +38,10 @@ pub fn parse_page(s: &str) -> Result<Page, String> {
         "inn" => Page::Inn,
         "title" => Page::Title,
         "newgame" => Page::NewGame,
+        "controller" | "gamepad" => Page::Gamepad,
         _ => {
             return Err(format!(
-                "unknown menu {s:?} (command, pause, save, load, travel, settings, inn, title, newgame)"
+                "unknown menu {s:?} (command, pause, save, load, travel, settings, controller, inn, title, newgame)"
             ))
         }
     })
@@ -237,7 +238,11 @@ impl Game {
                     Item::new("Classic (Amiga) rules", Action::ClassicPreset)
                         .help("every improvement off: the 1988 Amiga game"),
                 ];
-                for e in ENTRIES {
+                items.push(
+                    Item::new("Controller", Action::Open(Page::Gamepad))
+                        .help("rebind the buttons, stick dead zone, rumble, button names"),
+                );
+                for e in ENTRIES.iter().filter(|e| e.section != "gamepad") {
                     let v = s.get(e.key).unwrap_or_default();
                     let editable = !e.options.is_empty();
                     let help = if editable {
@@ -252,7 +257,7 @@ impl Game {
                             .enabled(editable),
                     );
                 }
-                ("Settings (Left/Right to change)".into(), items)
+                ("Settings".into(), items)
             }
             Page::Inn => {
                 let items = vec![
@@ -268,6 +273,7 @@ impl Game {
             Page::Topics(slot) => self.topic_items(slot),
             Page::Reply(slot) => self.reply_items(slot),
             Page::Title | Page::NewGame => self.title_items(page),
+            Page::Gamepad => self.gamepad_items(),
         }
     }
 
@@ -337,10 +343,12 @@ impl Game {
             Action::NewGame(c) => self.new_game(c),
             Action::Intro => self.start_intro(),
             Action::ToTitle => self.show_title(),
+            Action::Rebind(key) => self.start_rebind(key),
+            Action::ResetPad => self.reset_pad(),
         }
     }
 
-    fn settings_changed(&mut self) {
+    pub(crate) fn settings_changed(&mut self) {
         self.combat.rules = crate::combat_rules(&self.settings);
         if let Some(p) = &self.settings_path {
             if let Err(e) = settings::save(&self.settings, p) {

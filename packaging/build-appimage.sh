@@ -20,6 +20,22 @@ cp LICENSE README.md ROADMAP.md "$APPDIR/usr/share/doc/times-of-lore-remake/"
 printf 'Version: %s\nSource: %s\n' "$VERSION" "$(git rev-parse HEAD 2>/dev/null || echo unknown)" \
     > "$APPDIR/usr/share/doc/times-of-lore-remake/BUILD-INFO.txt"
 
+# Controller mappings: the community SDL_GameControllerDB (zlib licence,
+# https://github.com/mdqinc/SDL_GameControllerDB), pinned, with its
+# licence beside it. tol loads it from usr/share/times-of-lore-remake/.
+GCDB_REV=${GCDB_REV:-7593c5fe37f730b9a0dba7f60e1cb2d22ee6e4de}
+GCDB_DIR="$APPDIR/usr/share/times-of-lore-remake"
+mkdir -p "$GCDB_DIR"
+GCDB_URL="https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/$GCDB_REV"
+if curl -fsSL -o "$GCDB_DIR/gamecontrollerdb.txt" "$GCDB_URL/gamecontrollerdb.txt" \
+    && curl -fsSL -o "$GCDB_DIR/gamecontrollerdb-LICENSE.txt" "$GCDB_URL/LICENSE"; then
+    printf 'SDL_GameControllerDB %s\nhttps://github.com/mdqinc/SDL_GameControllerDB (zlib licence, see gamecontrollerdb-LICENSE.txt)\n' \
+        "$GCDB_REV" > "$GCDB_DIR/gamecontrollerdb-SOURCE.txt"
+else
+    echo "warning: could not download gamecontrollerdb.txt; the AppImage uses SDL's built-in mappings only" >&2
+    rm -f "$GCDB_DIR"/gamecontrollerdb*
+fi
+
 # Safety net: nothing that looks like original game data goes in.
 bad=$(find "$APPDIR" -type f \( -iname '*.nes' -o -iname '*.fds' -o -iname '*.unf' -o -iname '*.unif' \
     -o -iname '*.adf' -o -iname '*.adz' -o -iname '*.7z' -o -iname '*.lha' -o -iname '*.chr' \) -print)

@@ -30,6 +30,8 @@ pub enum Page {
     Title,
     /// New game: choose the hero.
     NewGame,
+    /// Settings > Controller: rebind the buttons, dead zone, rumble.
+    Gamepad,
 }
 
 /// What a [`Page::Pick`] list is for.
@@ -93,6 +95,10 @@ pub enum Action {
     NewGame(usize),
     /// Pause menu: back to the main menu.
     ToTitle,
+    /// Controller page: wait for a button for this `pad_*` setting.
+    Rebind(&'static str),
+    /// Controller page: the default buttons, dead zone and rumble.
+    ResetPad,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +177,9 @@ pub struct Menu {
     /// Top edge of the conversation box: the menu goes above it, and the
     /// box is not darkened.
     pub above: Option<usize>,
+    /// The button prompts shown at the bottom of the box ("A select  B
+    /// back"), for the keyboard or the pad in use.
+    pub hint: Option<String>,
 }
 
 impl Menu {
@@ -273,11 +282,13 @@ impl Menu {
         let rows = s.items.len().min(max_rows);
         let label_w = s.items.iter().map(|i| i.label.len()).max().unwrap_or(0);
         let value_w = s.items.iter().map(|i| i.value.len()).max().unwrap_or(0);
+        let hint = self.hint.as_deref().filter(|h| !h.is_empty());
         let inner = (label_w + if value_w > 0 { value_w + 2 } else { 0 })
             .max(s.title.len())
+            .max(hint.map_or(0, str::len))
             .max(16);
         let w = (inner * CW + 20).min(f.w - 4);
-        let h = rows * LH + 24;
+        let h = rows * LH + 24 + if hint.is_some() { LH } else { 0 };
         let (x0, y0) = match (place, above) {
             (Some((x, y)), _) => (x.min(f.w.saturating_sub(w)), y.min(f.h.saturating_sub(h))),
             (None, Some(a)) => ((f.w - w) / 2, a.saturating_sub(h + 2).max(10)),
@@ -308,6 +319,11 @@ impl Menu {
                 let vx = x0 + w - 8 - i.value.len() * CW;
                 f.text(vx, y, &i.value, if i.enabled { [150, 220, 255] } else { c });
             }
+        }
+        if let Some(t) = hint {
+            let tx = x0 + w.saturating_sub(t.len() * CW) / 2;
+            f.fill_rect(x0 + 3, y0 + h - LH - 4, w - 6, 1, [70, 60, 90]);
+            f.text(tx, y0 + h - LH - 1, t, [150, 150, 175]);
         }
         if s.items.len() > rows {
             let more = format!("{}/{}", s.sel + 1, s.items.len());
@@ -408,6 +424,10 @@ mod tests {
         let mut f = Frame::new(176, 96);
         m.draw(&mut f);
         let mut f = Frame::new(384, 216);
+        m.draw(&mut f);
+        m.hint = Some("Cross select  Circle back  D-pad change".into());
+        m.draw(&mut f);
+        let mut f = Frame::new(176, 96);
         m.draw(&mut f);
     }
 }

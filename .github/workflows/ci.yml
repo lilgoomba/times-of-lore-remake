@@ -54,6 +54,9 @@ jobs:
           if find build/squashfs-root -type f | grep -iE '\.(nes|fds|unf|unif|adf|adz|hdf|7z|lha|chr)$'; then
             echo "game data in the AppImage"; exit 1
           fi
+          # The controller mappings and their licence are bundled.
+          test -s build/squashfs-root/usr/share/times-of-lore-remake/gamecontrollerdb.txt
+          test -s build/squashfs-root/usr/share/times-of-lore-remake/gamecontrollerdb-LICENSE.txt
           # AppRun starts tol; nothing NES is packaged.
           ./build/squashfs-root/AppRun --version | grep '^tol '
           if find build/squashfs-root -type f -name 'tolview*' | grep .; then

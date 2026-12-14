@@ -103,4 +103,9 @@ Each step is checked against the Amiga original running in an emulator.
 - [ ] **4. Interiors**: doors outside placements (`$772C`)
 - [ ] **5. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
   icon bar, message window
-- [ ] **6. Remastered extras**: gamepad remapping, filters
+- [x] **Controller support** ([docs/controller.md](docs/controller.md)):
+  every screen with a controller alone, rebinding in the game, hotplug
+  (last used pad drives, auto-pause when unplugged), the community
+  controller database in the AppImage, stick dead zone, rumble, button
+  prompts per pad family
+- [ ] **6. Remastered extras**: filters
