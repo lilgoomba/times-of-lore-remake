@@ -89,6 +89,10 @@ pub struct SaveGame {
     /// that differ from a new game (`offset:hex` runs). Empty in older
     /// saves.
     pub story: (String, String),
+    /// Explored map chunks (hex, one bit each); empty in older saves.
+    pub explored: String,
+    /// The Prince has been spoken to.
+    pub prince: bool,
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -123,6 +127,12 @@ impl SaveGame {
         s += &format!("charges = {},{}\n", self.charges.0, self.charges.1);
         if let Some(d) = self.dungeon {
             s += &format!("dungeon = {d}\n");
+        }
+        if !self.explored.is_empty() {
+            s += &format!("explored = {}\n", self.explored);
+        }
+        if self.prince {
+            s += "prince = 1\n";
         }
         s += &format!("gone = {}\n", list(&self.gone, ","));
         let clean = |v: &[String]| -> Vec<String> {
@@ -207,6 +217,8 @@ impl SaveGame {
                     );
                 }
                 "dungeon" => g.dungeon = Some(num(k, v)?.clamp(0, 15) as u8),
+                "explored" => g.explored = v.to_string(),
+                "prince" => g.prince = v == "1",
                 "gone" => {
                     g.gone = v
                         .split(',')
@@ -301,6 +313,8 @@ mod tests {
             keywords: vec!["Topic A".into(), "Topic B".into()],
             flags: vec!["greeted:6".into()],
             story: ("3a:0102,1f0:ff".into(), "23ec4:17".into()),
+            explored: "0003".into(),
+            prince: true,
         }
     }
 
@@ -340,5 +354,20 @@ mod tests {
         assert!(dir.read(Slot::Quick).is_err());
         assert_eq!(Slot::all().len(), 2 + SLOTS as usize);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn explored_chunks_are_saved_and_old_saves_still_load() {
+        let mut g = sample();
+        g.explored = "00ff10".into();
+        g.prince = true;
+        let t = g.to_text();
+        let back = SaveGame::from_text(&t).unwrap();
+        assert_eq!(back.explored, "00ff10");
+        assert!(back.prince);
+        let old = "tol-save 1\nx = 10\ny = 20\nfacing = 1\nhealth = 50\n";
+        let o = SaveGame::from_text(old).unwrap();
+        assert_eq!(o.explored, "");
+        assert!(!o.prince);
     }
 }

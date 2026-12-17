@@ -103,6 +103,9 @@ impl Game {
         self.combat = crate::combat::Combat::new(crate::combat_rules(&self.settings));
         self.attack = 0;
         self.visited.clear();
+        self.explored = crate::map::Explored::default();
+        self.prince_visited = false;
+        self.map = None;
         self.play_ticks = 0;
         self.hunger = crate::HUNGER_START;
         self.state = crate::State::default();

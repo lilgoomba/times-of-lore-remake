@@ -146,6 +146,8 @@ pub struct Overworld {
     pub sounds: tol_amiga::sounds::Sounds,
     /// The ending pictures (`AMER_END.DAT`), as RGB.
     pub endings: Vec<Frame>,
+    /// The map screen's overview, built on first use.
+    pub overview: std::cell::OnceCell<crate::map::Overview>,
     /// The intro pictures (`AMERICAN.GRA`), as RGB.
     pub intro: Vec<Frame>,
     /// The Amiga songs (`M_TUNE1-3`); empty if they could not be read.
@@ -285,6 +287,7 @@ impl Overworld {
             }
         };
         Ok(Overworld {
+            overview: std::cell::OnceCell::new(),
             intro,
             tunes,
             anim_first,
@@ -383,6 +386,53 @@ impl Overworld {
             .get(i)
             .and_then(|p| self.piece(p))
             .map_or(0, |pc| pc.layers.len())
+    }
+
+    /// The average colour of map tile `t`, from bank A, or bank B for
+    /// tiles 64-127 when `bank_b` (interiors, dungeons).
+    pub fn tile_colour(&self, t: u8, bank_b: bool) -> [u8; 3] {
+        let px = match t {
+            64..=127 if bank_b => self.tiles_b.get(t as usize - 64),
+            _ => self.tiles_a.get(t as usize),
+        };
+        let Some(px) = px else { return [0, 0, 0] };
+        let mut sum = [0u32; 3];
+        for p in px.iter() {
+            for k in 0..3 {
+                sum[k] += p[k] as u32;
+            }
+        }
+        [
+            (sum[0] / 64) as u8,
+            (sum[1] / 64) as u8,
+            (sum[2] / 64) as u8,
+        ]
+    }
+
+    /// Whether map tile `t` blocks outdoors.
+    pub fn tile_solid(&self, t: u8) -> bool {
+        self.attr_out[t as usize] & 1 != 0
+    }
+
+    /// A map piece's layer tile at local tile (lx, ly).
+    pub fn piece_tile(&self, placement: usize, layer: usize, lx: usize, ly: usize) -> Option<u8> {
+        let p = self.placements.list.get(placement)?;
+        let pc = self.piece(p)?;
+        let layer = layer.min(pc.layers.len().checked_sub(1)?);
+        if lx >= pc.width * 4 || ly >= pc.height * 4 {
+            return None;
+        }
+        let b = *pc.layers[layer].get((ly / 4) * pc.width + lx / 4)? as usize;
+        self.blocks.get(b).map(|blk| blk[(ly % 4) * 4 + lx % 4])
+    }
+
+    /// Size of a placement's map piece, in tiles.
+    pub fn piece_size(&self, placement: usize) -> (usize, usize) {
+        self.placements
+            .list
+            .get(placement)
+            .and_then(|p| self.piece(p))
+            .map_or((0, 0), |pc| (pc.width * 4, pc.height * 4))
     }
 
     /// Map tile at tile coordinates, or `None` outside the playable world.

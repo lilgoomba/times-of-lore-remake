@@ -134,6 +134,13 @@ pub struct Settings {
     pub rumble: bool,
     /// `auto` (from the connected pad), `xbox`, `playstation`, `nintendo`.
     pub pad_prompts: &'static str,
+    // [map]
+    /// The map screen (off in Classic).
+    pub map: bool,
+    /// false: the whole map; true: only explored chunks.
+    pub map_explored_only: bool,
+    /// A small arrow on the play screen pointing to the quest.
+    pub quest_compass: bool,
 }
 
 /// Keyboard bindings as SDL key names (e.g. `Up`, `W`, `Space`,
@@ -150,6 +157,8 @@ pub struct Keys {
     pub pause: String,
     pub quick_save: String,
     pub quick_load: String,
+    /// The map screen (M).
+    pub map: String,
 }
 
 impl Default for Keys {
@@ -164,6 +173,7 @@ impl Default for Keys {
             pause: "Escape,P".into(),
             quick_save: "F5".into(),
             quick_load: "F9".into(),
+            map: "M".into(),
         }
     }
 }
@@ -194,6 +204,9 @@ impl Default for Settings {
             stick_deadzone: 25,
             rumble: true,
             pad_prompts: "auto",
+            map: true,
+            map_explored_only: false,
+            quest_compass: false,
         }
     }
 }
@@ -241,6 +254,10 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "keys", key: "pause", label: "Key: pause", options: &[], help: "" },
     Entry { section: "keys", key: "quick_save", label: "Key: quick save", options: &[], help: "" },
     Entry { section: "keys", key: "quick_load", label: "Key: quick load", options: &[], help: "" },
+    Entry { section: "keys", key: "map_key", label: "Key: map", options: &[], help: "" },
+    Entry { section: "map", key: "map", label: "Map screen", options: ON_OFF, help: "the map with your position and the current quest (Remastered; off in Classic)" },
+    Entry { section: "map", key: "map_reveal", label: "Map reveal", options: &["full", "explored"], help: "full: the whole map (the game came with a printed map); explored: only where you have been" },
+    Entry { section: "map", key: "quest_compass", label: "Quest compass", options: ON_OFF, help: "a small arrow at the edge of the play screen pointing to the current quest" },
     Entry { section: "gamepad", key: "stick_deadzone", label: "Stick dead zone", options: DEADZONES, help: "percent of stick travel ignored around the centre (raise it if the hero drifts)" },
     Entry { section: "gamepad", key: "rumble", label: "Rumble", options: ON_OFF, help: "the controller rumbles when you are hit or die" },
     Entry { section: "gamepad", key: "pad_prompts", label: "Button names", options: PROMPTS, help: "button names in prompts: auto (from the pad), xbox, playstation or nintendo" },
@@ -252,6 +269,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "gamepad", key: "pad_take", label: "Pad: take", options: &[], help: "" },
     Entry { section: "gamepad", key: "pad_quick_save", label: "Pad: quick save", options: &[], help: "" },
     Entry { section: "gamepad", key: "pad_quick_load", label: "Pad: quick load", options: &[], help: "" },
+    Entry { section: "gamepad", key: "pad_map", label: "Pad: map", options: &[], help: "" },
 ];
 
 const DEADZONES: &[&str] = &["10", "15", "20", "25", "30", "35", "40", "50"];
@@ -286,6 +304,7 @@ impl Settings {
             walk_ramp: false,
             safe_towns: false,
             view: View::Classic,
+            map: false,
             ..Settings::default()
         }
     }
@@ -369,6 +388,15 @@ impl Settings {
             "pause" => k.pause.clone(),
             "quick_save" => k.quick_save.clone(),
             "quick_load" => k.quick_load.clone(),
+            "map_key" => k.map.clone(),
+            "map" => on_off(self.map),
+            "map_reveal" => if self.map_explored_only {
+                "explored"
+            } else {
+                "full"
+            }
+            .into(),
+            "quest_compass" => on_off(self.quest_compass),
             "stick_deadzone" => self.stick_deadzone.to_string(),
             "rumble" => on_off(self.rumble),
             "pad_prompts" => self.pad_prompts.into(),
@@ -430,7 +458,7 @@ impl Settings {
             "music_volume" => self.music_volume = vol(v)?,
             "sfx_volume" => self.sfx_volume = vol(v)?,
             "up" | "down" | "left" | "right" | "attack" | "command" | "pause" | "quick_save"
-            | "quick_load" => {
+            | "quick_load" | "map_key" => {
                 if v.is_empty() {
                     return Err("a key binding needs at least one key".into());
                 }
@@ -444,6 +472,7 @@ impl Settings {
                     "command" => &mut k.command,
                     "pause" => &mut k.pause,
                     "quick_save" => &mut k.quick_save,
+                    "map_key" => &mut k.map,
                     _ => &mut k.quick_load,
                 };
                 *slot = v.to_string();
@@ -456,6 +485,15 @@ impl Settings {
                     .ok_or_else(|| format!("expected 5-90, got {v:?}"))?
             }
             "rumble" => self.rumble = parse_bool(v)?,
+            "map" => self.map = parse_bool(v)?,
+            "quest_compass" => self.quest_compass = parse_bool(v)?,
+            "map_reveal" => {
+                self.map_explored_only = match v.to_ascii_lowercase().as_str() {
+                    "full" => false,
+                    "explored" => true,
+                    _ => return Err(format!("expected full or explored, got {v:?}")),
+                }
+            }
             "pad_prompts" => {
                 let l = v.to_ascii_lowercase();
                 self.pad_prompts = PROMPTS
@@ -665,5 +703,29 @@ mod tests {
         assert_eq!(s, Settings::default());
         assert!(p.is_file());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn map_settings_parse() {
+        let d = Settings::default();
+        assert!(d.map && !d.map_explored_only && !d.quest_compass);
+        assert_eq!(d.keys.map, "M");
+        assert!(!Settings::classic().map);
+        let (s, w) = Settings::parse(
+            "[keys]\nmap_key = N,Tab\n[map]\nmap = on\nmap_reveal = explored\nquest_compass = on\n[gamepad]\npad_map = lefttrigger\n",
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.keys.map, "N,Tab");
+        assert!(s.map && s.map_explored_only && s.quest_compass);
+        assert_eq!(s.pad.value(crate::pad::Action::Map), "lefttrigger");
+        // Classic with the map turned on by the setting.
+        let mut c = Settings::classic();
+        let (s2, _) = Settings::parse("[map]\nmap = on\n");
+        c.map = s2.map;
+        assert!(c.map);
+        let ini = s.to_ini();
+        assert!(ini.contains("map_key = N,Tab") && ini.contains("map_reveal = explored"));
+        let (again, _) = Settings::parse(&ini);
+        assert_eq!(again, s);
     }
 }

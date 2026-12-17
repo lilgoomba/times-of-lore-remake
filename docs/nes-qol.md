@@ -65,3 +65,8 @@ manual" below).
   work with the real items and people ([items.md](items.md),
   [npcs.md](npcs.md)). Talk shows the game's own lines, read from the
   player's `AM-GAME` at run time.
+
+## Remastered extra: the map screen
+
+Not from the NES version: a map opened with M or RT that shows where you
+are and where the current quest leads. See [map.md](map.md).

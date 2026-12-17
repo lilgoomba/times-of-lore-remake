@@ -33,6 +33,10 @@ impl Game {
             }
             return;
         }
+        if self.map.is_some() {
+            self.map_button(b);
+            return;
+        }
         if self.intro.is_some() || self.menu.is_open() {
             if let Some(n) = self.settings.pad.menu_nav(b) {
                 self.menu_nav(n);
@@ -53,6 +57,7 @@ impl Game {
             Some(pad::Action::Take) if self.ending.is_none() => self.command("take"),
             Some(pad::Action::QuickSave) if self.ending.is_none() => self.quick_save(),
             Some(pad::Action::QuickLoad) if self.ending.is_none() => self.quick_load(),
+            Some(pad::Action::Map) => self.toggle_map(),
             _ => {}
         }
     }
@@ -103,7 +108,7 @@ impl Game {
     }
 
     /// The pad family whose names the prompts use, if a pad is in use.
-    fn prompt_family(&self) -> Option<Family> {
+    pub(crate) fn prompt_family(&self) -> Option<Family> {
         match self.device {
             Device::Keyboard => None,
             Device::Pad(f) => Some(Family::from_setting(self.settings.pad_prompts).unwrap_or(f)),

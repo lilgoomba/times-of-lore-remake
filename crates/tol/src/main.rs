@@ -11,6 +11,7 @@ mod ending;
 mod game;
 mod intro;
 mod items;
+mod map;
 mod menu;
 mod npcs;
 mod pad;
@@ -619,6 +620,12 @@ pub(crate) struct Game {
     pub(crate) rebinding: Option<pad::Action>,
     /// A rumble for the controller, taken by the main loop.
     pub(crate) rumble: Option<pad::Rumble>,
+    /// The map screen, while open.
+    pub(crate) map: Option<map::MapView>,
+    /// Explored chunks of the world (fog of war), saved with the game.
+    pub(crate) explored: map::Explored,
+    /// The Prince has been spoken to (the map's quest marker).
+    pub(crate) prince_visited: bool,
     /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
     pub(crate) hunger: i32,
     /// Sound effects to play (`audio::sfx`), taken by the main loop.
@@ -716,6 +723,9 @@ impl Game {
             pad_name: None,
             rebinding: None,
             rumble: None,
+            map: None,
+            explored: map::Explored::default(),
+            prince_visited: false,
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,
@@ -1083,7 +1093,8 @@ impl Game {
             self.ending_tick();
             return;
         }
-        if self.world_paused() {
+        self.explore_here();
+        if self.world_paused() || self.map.is_some() {
             return;
         }
         // Time runs; the player stands while a menu is open.
@@ -1267,7 +1278,12 @@ impl Game {
                 f.px[d..d + vw * 3].copy_from_slice(&sub.px[s..s + vw * 3]);
             }
         }
+        if self.map.is_some() {
+            self.draw_map(f);
+            return;
+        }
         self.draw_hud(f);
+        self.draw_compass(f);
         self.menu.draw(f);
     }
 
@@ -2030,6 +2046,7 @@ struct KeyMap {
     pause: Vec<sdl2::keyboard::Keycode>,
     quick_save: Vec<sdl2::keyboard::Keycode>,
     quick_load: Vec<sdl2::keyboard::Keycode>,
+    map: Vec<sdl2::keyboard::Keycode>,
 }
 
 impl KeyMap {
@@ -2061,6 +2078,7 @@ impl KeyMap {
             pause: keys("pause", &k.pause),
             quick_save: keys("quick_save", &k.quick_save),
             quick_load: keys("quick_load", &k.quick_load),
+            map: keys("map_key", &k.map),
         };
         (m, warnings)
     }
@@ -2162,6 +2180,10 @@ fn run_window(
                         continue;
                     };
                     g.device = pad::Device::Keyboard;
+                    if g.map.is_some() {
+                        g.map_key(k, repeat);
+                        continue;
+                    }
                     if g.rebinding.is_some() {
                         if keys.pause.contains(&k) {
                             g.cancel_rebind();
@@ -2189,7 +2211,9 @@ fn run_window(
                     if repeat {
                         continue;
                     }
-                    if keys.pause.contains(&k) {
+                    if keys.map.contains(&k) {
+                        g.toggle_map();
+                    } else if keys.pause.contains(&k) {
                         g.open_menu(Page::Pause);
                     } else if keys.command.contains(&k) {
                         g.open_menu(Page::Command);
@@ -2409,9 +2433,18 @@ fn run_window(
             // Menus: the D-pad and stick with key repeat.
             let ms = started.elapsed().as_millis() as u64;
             let in_menu = (g.menu.is_open() || g.intro.is_some()) && g.rebinding.is_none();
-            let dir = if in_menu { ctl.pad_nav() } else { None };
+            let map_open = g.map.is_some() && g.rebinding.is_none();
+            let dir = if in_menu || map_open {
+                ctl.pad_nav()
+            } else {
+                None
+            };
             if let Some(n) = pads.repeat.update(dir, ms) {
-                g.menu_nav(n);
+                if map_open {
+                    g.map_nav(n);
+                } else {
+                    g.menu_nav(n);
+                }
             }
             // The rebind screen gives up after a while.
             if g.rebinding.is_some() {
@@ -3053,5 +3086,222 @@ mod tests {
         assert_eq!(sprite_cell(Facing::Right, 7), (9, false));
         assert_eq!(sprite_cell(Facing::Left, 23), (15, false));
         assert_eq!(sprite_cell(Facing::Up, 24), (4, false));
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn game(settings: Settings) -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        Some(g)
+    }
+
+    fn set_owner(g: &mut Game, ty: u8, owner: i16) {
+        let Some(i) = g
+            .items
+            .slots
+            .iter()
+            .position(|s| items::base_type(s.ty) == ty)
+        else {
+            return;
+        };
+        g.items.slots[i].owner = owner;
+        g.items.pack.retain(|&p| p != i);
+        if owner == tol_amiga::objects::OWNER_PLAYER {
+            g.items.pack.push(i);
+        }
+    }
+
+    fn set_gone(g: &mut Game, slot: usize, gone: bool) {
+        if let Some(i) = g.people.by_slot(slot) {
+            g.people.list[i].gone = gone;
+        }
+    }
+
+    fn set_quest(g: &mut Game, q: u16) {
+        if let Some(p) = g.plot.as_mut() {
+            p.m.set_var16(tol_amiga::story::adf::QUEST, q);
+        }
+    }
+
+    fn check(g: &Game, target: Option<map::Target>, words: &str) {
+        let o = g.objective();
+        assert_eq!(o.target, target, "objective {:?}", o.text);
+        assert!(o.text.contains(words), "objective {:?}", o.text);
+        if let Some(t) = target {
+            assert!(g.target_tile(t).is_some(), "no location for {t:?}");
+        }
+    }
+
+    /// With the real game files: every quest stage points somewhere.
+    #[test]
+    fn quest_locations_for_each_stage_with_amiga_files() {
+        use map::Target::*;
+        use tol_amiga::objects::{OWNER_PLAYER, OWNER_POOL};
+        use tol_amiga::story::{CONFESSION, HOLY_WATER, MEDALLION, NOTE, SPHERE, TABLET, URN};
+        let Some(mut g) = game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        check(&g, Some(Person(0x08)), "Prior");
+        set_quest(&mut g, 1);
+        check(&g, Some(Person(0x33)), "accepted");
+        set_quest(&mut g, 2);
+        check(&g, Some(Person(0x33)), "chieftain");
+        set_gone(&mut g, 0x33, true);
+        // The fallen chieftain drops the Urn where he stood.
+        let ci = g.people.by_slot(0x33).unwrap();
+        let (cx, cy) = (g.people.list[ci].x, g.people.list[ci].y);
+        if let Some(s) = g
+            .items
+            .slots
+            .iter_mut()
+            .find(|s| items::base_type(s.ty) == URN)
+        {
+            s.owner = tol_amiga::objects::OWNER_DROPPED;
+            s.x = cx as i16;
+            s.y = cy as i16;
+        }
+        check(&g, Some(Item(URN)), "fallen chieftain");
+        set_owner(&mut g, URN, OWNER_PLAYER);
+        check(&g, Some(Person(0x08)), "back to the Prior");
+        set_owner(&mut g, URN, 0x08);
+        check(&g, Some(Item(TABLET)), "Tablet");
+        set_owner(&mut g, TABLET, OWNER_PLAYER);
+        check(&g, Some(Person(0x00)), "Regent");
+        set_owner(&mut g, TABLET, 0x00);
+        check(&g, Some(Person(0x35)), "Black Asp");
+        set_owner(&mut g, CONFESSION, OWNER_PLAYER);
+        check(&g, Some(Person(0x24)), "Confession");
+        set_owner(&mut g, CONFESSION, 0x24);
+        if let Some(p) = g.plot.as_mut() {
+            p.m.set_var16(tol_amiga::story::adf::CONFESSED, 1);
+        }
+        check(&g, Some(Person(0x22)), "spy");
+        set_gone(&mut g, 0x22, true);
+        set_owner(&mut g, NOTE, -1);
+        check(&g, Some(Item(NOTE)), "Note from the spy");
+        set_owner(&mut g, NOTE, OWNER_PLAYER);
+        check(&g, Some(Person(0x24)), "Note to the Warden");
+        set_owner(&mut g, NOTE, 0x24);
+        set_gone(&mut g, 0x3A, false);
+        check(&g, Some(Person(0x3A)), "prison guards");
+        set_owner(&mut g, 0x1B, OWNER_PLAYER);
+        check(&g, Some(Building(14)), "prison");
+        g.prince_visited = true;
+        g.state.inside = None;
+        check(&g, Some(Person(0x2B)), "Holy Water");
+        set_owner(&mut g, HOLY_WATER, OWNER_PLAYER);
+        check(&g, Some(Person(0x34)), "Lyche");
+        let lyche = g.target_tile(Person(0x34)).unwrap();
+        assert_eq!(
+            map::area_at(lyche.0, lyche.1),
+            Some(3),
+            "the Lyche is in the lower maze"
+        );
+        set_gone(&mut g, 0x34, true);
+        set_owner(&mut g, HOLY_WATER, OWNER_POOL);
+        check(&g, Some(Person(0x10)), "Archmage");
+        set_owner(&mut g, items::WHITE_KEY, OWNER_PLAYER);
+        check(&g, Some(Person(0x37)), "acolyte");
+        set_gone(&mut g, 0x37, true);
+        set_owner(&mut g, SPHERE, -1);
+        check(&g, Some(Item(SPHERE)), "Sphere");
+        set_owner(&mut g, SPHERE, OWNER_PLAYER);
+        check(&g, Some(Person(0x36)), "Grey Abbot");
+        set_gone(&mut g, 0x36, true);
+        set_owner(&mut g, SPHERE, OWNER_POOL);
+        set_owner(&mut g, MEDALLION, -1);
+        check(&g, Some(Item(MEDALLION)), "Medallion");
+        set_owner(&mut g, MEDALLION, OWNER_PLAYER);
+        check(&g, None, "complete");
+    }
+
+    /// With the real game files: the map opens, pauses, draws at every
+    /// zoom, indoors and in the dungeons, and explored chunks survive a
+    /// save and load.
+    #[test]
+    fn map_screen_with_amiga_files() {
+        let Some(mut g) = game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("tol-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        g.saves = Some(SaveDir(dir.clone()));
+        g.toggle_map();
+        assert!(g.map.is_some(), "map opens");
+        let before = g.play_ticks;
+        let pos = (g.player.x, g.player.y);
+        for _ in 0..20 {
+            g.tick(Input { dx: 1, dy: 0 });
+        }
+        assert_eq!(g.play_ticks, before, "the map pauses the game");
+        assert_eq!((g.player.x, g.player.y), pos);
+        let (w, h) = g.frame_size();
+        for zoom in 0..3 {
+            if let Some(m) = &mut g.map {
+                m.zoom = zoom;
+                m.frames = 1;
+            }
+            let mut f = Frame::new(w, h);
+            g.draw(&mut f);
+            let colours: std::collections::HashSet<[u8; 3]> =
+                f.px.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+            assert!(colours.len() > 4, "zoom {zoom} draws the map");
+        }
+        g.map_nav(Nav::Back);
+        assert!(g.map.is_none(), "back closes the map");
+
+        // Explored chunks: saved and loaded.
+        g.explored = map::Explored::default();
+        g.state.inside = None;
+        g.player.x = 1000 * 8;
+        g.player.y = 700 * 8;
+        g.explore_here();
+        assert!(g.explored.seen(1000, 700));
+        assert!(!g.explored.seen(1500, 300));
+        g.save_to(Slot::Quick);
+        let saved = g.explored.clone();
+        g.explored = map::Explored::default();
+        g.load_from(Slot::Quick);
+        assert_eq!(g.explored, saved);
+        assert!(g.explored.seen(1000, 700));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Classic: off unless turned on.
+        assert!(!Settings::classic().map);
+    }
+
+    /// Dungeons: the map of the level, with the player on it.
+    #[test]
+    fn dungeon_map_with_amiga_files() {
+        let Some(mut g) = game(Settings::default()) else {
+            return;
+        };
+        for area in [2u8, 3, 9] {
+            g.enter_area(area as usize);
+            assert_eq!(g.state.dungeon, Some(area));
+            let (tx, ty) = g.player.tile();
+            assert_eq!(
+                map::area_at(tx, ty),
+                Some(area),
+                "area {area} start {tx},{ty}"
+            );
+            g.toggle_map();
+            let (w, h) = g.frame_size();
+            let mut f = Frame::new(w, h);
+            g.draw(&mut f);
+            g.map = None;
+        }
     }
 }

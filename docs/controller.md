@@ -25,7 +25,12 @@ labelled A as A), - and +, L and R.
 | Y | take | | `pad_take = y` |
 | LB | quick save | change a value (like Left) | `pad_quick_save = leftshoulder` |
 | RB | quick load | change a value (like Right) | `pad_quick_load = rightshoulder` |
-| LT / RT | (free) | | bind with `lefttrigger`, `righttrigger` |
+| RT | map | close the map | `pad_map = righttrigger` |
+| LT | (free) | | bind with `lefttrigger` |
+
+On the map: LB/RB zoom out/in, D-pad or left stick pan, A switches
+between the inside view and the overworld, and RT, B or Start close it
+([map.md](map.md)).
 
 The intro: A next page, B or Start skips to the hero choice (and from
 there back to the main menu), D-pad left/right picks the hero. The

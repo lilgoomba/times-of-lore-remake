@@ -136,3 +136,20 @@ pub fn arrival(w: &Overworld, t: &Town, terrain: &impl Terrain) -> Option<(i64, 
     }
     nearest_free(px, py, 16, terrain)
 }
+
+/// The middle of a town's buildings, in tiles (for the map).
+pub fn area_centre(w: &Overworld, t: &Town) -> Option<(i64, i64)> {
+    let mut b: Option<(i64, i64, i64, i64)> = None;
+    for &s in t.slots {
+        let i = index_of_slot(w, s)?;
+        let p = w.placements.list[i];
+        let (pw, ph) = w.placement_size(i);
+        let (x0, y0) = (p.x as i64, p.y as i64);
+        let (x1, y1) = (x0 + pw as i64, y0 + ph as i64);
+        b = Some(match b {
+            None => (x0, y0, x1, y1),
+            Some((a, c, d, e)) => (a.min(x0), c.min(y0), d.max(x1), e.max(y1)),
+        });
+    }
+    b.map(|(a, c, d, e)| ((a + d) / 2, (c + e) / 2))
+}

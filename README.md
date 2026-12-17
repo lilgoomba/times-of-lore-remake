@@ -27,6 +27,9 @@ player expects:
   or CRT-style filters.
 - **Quality-of-life from the NES version**, picked from
   [docs/nes-qol.md](docs/nes-qol.md).
+- **Map screen** (Remastered): M or the controller's RT opens a map of
+  the world with where you are and where the current quest leads
+  ([docs/map.md](docs/map.md)).
 - **Widescreen** (later).
 
 See [ROADMAP.md](ROADMAP.md) for the plan and

@@ -557,6 +557,9 @@ impl Game {
     /// Start talking: the greeting, or else the person's question
     /// (`$1B54`).
     fn start_talk(&mut self, slot: usize) {
+        if slot == 0x3B || slot == 0x3C {
+            self.prince_visited = true;
+        }
         let who = self.people.name(slot);
         if self.plot.as_ref().is_some_and(|p| p.fighting(slot)) {
             self.state.say(format!("The {who} has no words for you."));
@@ -729,6 +732,16 @@ impl Game {
                     top.sel = n.min(top.items.len().saturating_sub(1));
                 }
                 self.menu_nav(crate::menu::Nav::Confirm);
+            }
+            // Testing the map screen: map, mapin, mapout, mapworld.
+            "map" => self.toggle_map(),
+            "mapin" => self.map_zoom(1),
+            "mapout" => self.map_zoom(-1),
+            "mapworld" => {
+                self.toggle_map();
+                if let Some(m) = &mut self.map {
+                    m.interior = false;
+                }
             }
             "attack" => {
                 self.attack = 0;

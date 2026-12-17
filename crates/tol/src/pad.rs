@@ -101,6 +101,8 @@ pub enum Action {
     Take,
     QuickSave,
     QuickLoad,
+    /// The map screen.
+    Map,
 }
 
 /// The actions in menu order, with their setting key and label.
@@ -113,6 +115,7 @@ pub const ACTIONS: &[(Action, &str, &str)] = &[
     (Action::Take, "pad_take", "Take"),
     (Action::QuickSave, "pad_quick_save", "Quick save"),
     (Action::QuickLoad, "pad_quick_load", "Quick load"),
+    (Action::Map, "pad_map", "Map"),
 ];
 
 impl Action {
@@ -142,6 +145,7 @@ impl Default for Bindings {
             Action::Take => vec![B::Y],
             Action::QuickSave => vec![B::LeftShoulder],
             Action::QuickLoad => vec![B::RightShoulder],
+            Action::Map => vec![B::RightTrigger],
         };
         Bindings {
             list: ACTIONS.iter().map(|&(a, _, _)| (a, d(a))).collect(),

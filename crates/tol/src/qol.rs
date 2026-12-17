@@ -497,6 +497,8 @@ impl Game {
                 .as_ref()
                 .map(|p| p.save_text())
                 .unwrap_or_default(),
+            explored: self.explored.to_hex(),
+            prince: self.prince_visited,
         }
     }
 
@@ -565,6 +567,9 @@ impl Game {
         self.people.keywords = g.keywords.clone();
         self.hunger = g.hunger.unwrap_or(crate::HUNGER_START);
         self.restore_plot(g);
+        self.explored = crate::map::Explored::from_hex(&g.explored);
+        self.prince_visited = g.prince;
+        self.map = None;
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
         self.people_catch_up();
         self.state.dialogue = None;
