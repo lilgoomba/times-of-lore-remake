@@ -24,6 +24,10 @@ pub const CHUNKS_Y: usize = LAND_H as usize / CHUNK as usize;
 /// Tiles per map pixel at each zoom: the whole world, then closer.
 pub const ZOOMS: [i64; 3] = [8, 4, 2];
 
+/// Illustrated map: magnification of the fitted whole picture at each
+/// zoom level.
+pub const ART_ZOOMS: [f64; 3] = [1.0, 2.0, 3.0];
+
 /// The map screen while it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapView {
@@ -593,16 +597,26 @@ impl Overview {
 
 /// A view of the map on the screen: map pixel (sx, sy) shows tile
 /// `origin + s * scale`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Projection {
     pub origin: (f64, f64),
     pub scale: f64,
     pub at: (i64, i64),
+    /// Illustrated map: tiles are first warped to picture pixels, and
+    /// `origin` and `scale` are in picture pixels.
+    pub warp: Option<crate::mapart::Warp>,
 }
 
 impl Projection {
     /// Screen position of a tile's centre.
-    pub fn to_screen(self, tx: i64, ty: i64) -> (i64, i64) {
+    pub fn to_screen(&self, tx: i64, ty: i64) -> (i64, i64) {
+        if let Some(w) = &self.warp {
+            let (ix, iy) = w.map(tx as f64 + 0.5, ty as f64 + 0.5);
+            return (
+                self.at.0 + ((ix - self.origin.0) / self.scale).floor() as i64,
+                self.at.1 + ((iy - self.origin.1) / self.scale).floor() as i64,
+            );
+        }
         (
             self.at.0 + ((tx as f64 + 0.5 - self.origin.0) / self.scale).floor() as i64,
             self.at.1 + ((ty as f64 + 0.5 - self.origin.1) / self.scale).floor() as i64,
@@ -723,6 +737,7 @@ impl Game {
                 ),
                 scale,
                 at: (ax, ay),
+                warp: None,
             };
             for sy in 0..ah {
                 for sx in 0..aw {
@@ -775,6 +790,7 @@ impl Game {
                 ),
                 scale,
                 at: (ax, ay),
+                warp: None,
             };
             let ov = self.overview().clone();
             for sy in 0..ah {
@@ -815,11 +831,7 @@ impl Game {
                 None
             };
             let warp = art.as_ref().and_then(|a| {
-                let lm = match a.kind {
-                    crate::mapart::Kind::Whd => crate::mapart::WHD_LANDMARKS,
-                    crate::mapart::Kind::Scan => crate::mapart::SCAN_LANDMARKS,
-                };
-                crate::mapart::Warp::new(lm, a.picture.w, a.picture.h)
+                crate::mapart::Warp::new(a.kind.landmarks(), a.picture.w, a.picture.h)
             });
             let scale = if self.state.inside.is_some() || self.state.dungeon.is_some() {
                 ZOOMS[m.zoom.max(1)]
@@ -850,14 +862,104 @@ impl Game {
                     .1
                     .clamp(0.0, (LAND_H as f64 - ah as f64 * scale).max(0.0));
             }
-            let proj = Projection {
+            let mut proj = Projection {
                 origin,
                 scale,
                 at: (ax, ay),
+                warp: None,
+            };
+            // The illustrated map is viewed in its own pixels: the whole
+            // picture fitted into the map area (letterboxed, never
+            // cropped), then 2x and 3x that size.
+            let art_view = match (&art, &warp) {
+                (Some(a), Some(w)) => {
+                    let (pw, ph) = (a.picture.w as f64, a.picture.h as f64);
+                    let fit = (pw / aw as f64).max(ph / ah as f64);
+                    let level = if whole { 0 } else { m.zoom.max(1) };
+                    let ipp = fit / ART_ZOOMS[level];
+                    let centre = if whole {
+                        (pw / 2.0, ph / 2.0)
+                    } else {
+                        w.map(m.centre.0 as f64, m.centre.1 as f64)
+                    };
+                    let place = |c: f64, size: f64, span: f64| {
+                        if size <= span * ipp {
+                            (size - span * ipp) / 2.0
+                        } else {
+                            (c - span / 2.0 * ipp).clamp(0.0, size - span * ipp)
+                        }
+                    };
+                    let o = (
+                        place(centre.0, pw, aw as f64),
+                        place(centre.1, ph, ah as f64),
+                    );
+                    proj = Projection {
+                        origin: o,
+                        scale: ipp,
+                        at: (ax, ay),
+                        warp: Some(w.clone()),
+                    };
+                    Some((o, ipp))
+                }
+                _ => None,
             };
             let ov = self.overview().clone();
             let fog = self.settings.map_explored_only;
+            if let (Some(a), Some(w), Some((o, ipp))) = (&art, &warp, art_view) {
+                // Picture pixels covered by one screen pixel.
+                let n = (ipp.round() as i64).clamp(1, 4);
+                for sy in 0..ah {
+                    for sx in 0..aw {
+                        let ix = o.0 + (sx as f64 + 0.5) * ipp;
+                        let iy = o.1 + (sy as f64 + 0.5) * ipp;
+                        if ix < 0.0
+                            || iy < 0.0
+                            || ix >= a.picture.w as f64
+                            || iy >= a.picture.h as f64
+                        {
+                            continue;
+                        }
+                        let mut c = if n > 1 {
+                            let mut acc = [0u32; 3];
+                            for j in 0..n {
+                                for i in 0..n {
+                                    let px = ix + ((i as f64 + 0.5) / n as f64 - 0.5) * ipp;
+                                    let py = iy + ((j as f64 + 0.5) / n as f64 - 0.5) * ipp;
+                                    let c = a.picture.sample(px, py);
+                                    for k in 0..3 {
+                                        acc[k] += c[k] as u32;
+                                    }
+                                }
+                            }
+                            [
+                                (acc[0] / (n * n) as u32) as u8,
+                                (acc[1] / (n * n) as u32) as u8,
+                                (acc[2] / (n * n) as u32) as u8,
+                            ]
+                        } else {
+                            a.picture.sample(ix, iy)
+                        };
+                        if fog || self.map_check {
+                            let (tx, ty) = w.unmap(ix, iy);
+                            let (tx, ty) = (tx.floor() as i64, ty.floor() as i64);
+                            if fog && !self.explored.seen(tx, ty) {
+                                c = [22, 20, 30];
+                            } else if self.map_check
+                                && (sx + sy) % 2 == 0
+                                && (LAND_X0..2048).contains(&tx)
+                                && (0..LAND_H).contains(&ty)
+                            {
+                                c = ov.at(tx, ty);
+                            }
+                        }
+                        f.put((ax + sx) as usize, (ay + sy) as usize, c);
+                    }
+                }
+            }
             for sy in 0..ah {
+                if art_view.is_some() {
+                    break;
+                }
                 for sx in 0..aw {
                     let tx = (origin.0 + (sx as f64 + 0.5) * scale).floor() as i64;
                     let ty = (origin.1 + (sy as f64 + 0.5) * scale).floor() as i64;
@@ -910,7 +1012,7 @@ impl Game {
                 }
             }
             // Check overlay: the generated overview, half transparent.
-            if self.map_check {
+            if self.map_check && art_view.is_none() {
                 for sy in 0..ah {
                     for sx in 0..aw {
                         let tx = (origin.0 + (sx as f64 + 0.5) * scale).floor() as i64;
@@ -957,15 +1059,18 @@ impl Game {
                     }
                 }
             }
-            labels.push((tower, "Tower"));
-            if let Some(t) = self.target_tile(Target::Building(46)) {
-                labels.push((t, "Temple"));
+            // On the illustration these labels would cover the art.
+            if art.is_none() || self.settings.map_labels {
+                labels.push((tower, "Tower"));
+                if let Some(t) = self.target_tile(Target::Building(46)) {
+                    labels.push((t, "Temple"));
+                }
+                if let Some(t) = self.target_tile(Target::Building(PRISON_SLOT)) {
+                    labels.push((t, "Prison"));
+                }
+                labels.push((DUNGEON_WEST, "W dungeon"));
+                labels.push((DUNGEON_EAST, "E dungeon"));
             }
-            if let Some(t) = self.target_tile(Target::Building(PRISON_SLOT)) {
-                labels.push((t, "Prison"));
-            }
-            labels.push((DUNGEON_WEST, "W dungeon"));
-            labels.push((DUNGEON_EAST, "E dungeon"));
             let mut placed: Vec<(i64, i64, i64, i64)> = Vec::new();
             for ((tx, ty), name) in labels {
                 if fog && !self.explored.seen(tx, ty) {
@@ -1030,6 +1135,8 @@ impl Game {
             }
             title = if whole {
                 "Map - Albareth".to_string()
+            } else if art_view.is_some() {
+                format!("Map - nearby (x{})", m.zoom.max(1))
             } else {
                 format!("Map - nearby (x{})", 8 / ZOOMS[m.zoom.max(1)] * 2)
             };
@@ -1143,7 +1250,7 @@ impl Game {
 }
 
 impl Projection {
-    fn to_screen_local(self, t: (i64, i64)) -> (i64, i64) {
+    fn to_screen_local(&self, t: (i64, i64)) -> (i64, i64) {
         self.to_screen(t.0, t.1)
     }
 }
@@ -1492,6 +1599,7 @@ mod mapping_tests {
             origin: (1152.0 - 316.0 * scale / 2.0, 768.0 - 1536.0 / 2.0),
             scale,
             at: (2, 11),
+            warp: None,
         };
         let (cx, cy) = p.to_screen(1151, 767);
         assert!((cx - (2 + 158)).abs() <= 1, "{cx}");
@@ -1504,6 +1612,7 @@ mod mapping_tests {
             origin: (600.0 - 100.0, 500.0 - 50.0),
             scale: 2.0,
             at: (2, 11),
+            warp: None,
         };
         assert_eq!(p.to_screen(600, 500), (2 + 50, 11 + 25));
         assert_eq!(p.to_screen(590, 490), (2 + 45, 11 + 20));

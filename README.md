@@ -32,8 +32,9 @@ player expects:
   ([docs/map.md](docs/map.md)). The overworld can show the original
   illustrated map, read from your own files: the `Map` picture of a
   WHDLoad install, or a scan you put next to the game files or in
-  `~/.local/share/times-of-lore-remake/` as `map.png` / `map.jpg`, or
-  give with `--map-image`. It is not distributed with the remake.
+  `~/.local/share/times-of-lore-remake/` as `map.png` / `map.jpg` (a
+  picture of your own is preferred to the WHDLoad one), or give with
+  `--map-image`. It is not distributed with the remake.
 - **Widescreen** (later).
 
 See [ROADMAP.md](ROADMAP.md) for the plan and

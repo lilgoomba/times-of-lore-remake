@@ -4,10 +4,14 @@
 //!
 //! Sources, in order:
 //! 1. a path given with `--map-image` or `map_image` in settings.ini;
-//! 2. the `Map` picture of a WHDLoad install (an IFF ILBM, 640x400, 16
-//!    greys), in the game folder or next to it;
-//! 3. an image named `map.png`, `map.jpg` or `map.jpeg` next to the game
-//!    files, or in the remake's data or config folder.
+//! 2. an image named `map.png`, `map.jpg`, `map.jpeg` or `albareth.*`
+//!    next to the game files, or in the remake's data or config folder
+//!    (for example the player's colour scan);
+//! 3. the `Map` picture of a WHDLoad install (an IFF ILBM, 640x400, 16
+//!    greys), in the game folder or next to it.
+//!
+//! The alignment is chosen from the picture itself: the WHDLoad picture
+//! is 640x400 (8:5), scans of the paper map are about 1.42:1.
 
 use std::path::{Path, PathBuf};
 
@@ -267,55 +271,81 @@ pub fn search_dirs(amiga: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// Finds and decodes the illustrated map. Returns notes about files
-/// that were found but could not be read.
-pub fn find(explicit: Option<&Path>, amiga: Option<&Path>) -> (Option<Art>, Vec<String>) {
-    let mut notes = Vec::new();
-    let try_file = |p: &Path, notes: &mut Vec<String>| -> Option<Art> {
-        let d = match std::fs::read(p) {
-            Ok(d) => d,
-            Err(e) => {
-                notes.push(format!("map image {}: {e}", p.display()));
-                return None;
-            }
-        };
-        match decode(&d) {
-            Ok((picture, ilbm)) => {
-                let kind = if ilbm || (picture.w, picture.h) == (640, 400) {
-                    Kind::Whd
-                } else {
-                    Kind::Scan
-                };
-                Some(Art {
-                    picture,
-                    kind,
-                    path: p.to_path_buf(),
-                })
-            }
-            Err(e) => {
-                notes.push(format!("map image {}: {e}", p.display()));
-                None
-            }
+fn try_file(p: &Path, notes: &mut Vec<String>) -> Option<Art> {
+    let d = match std::fs::read(p) {
+        Ok(d) => d,
+        Err(e) => {
+            notes.push(format!("map image {}: {e}", p.display()));
+            return None;
         }
     };
+    match decode(&d) {
+        Ok((picture, _)) => {
+            let kind = Kind::detect(&picture);
+            Some(Art {
+                picture,
+                kind,
+                path: p.to_path_buf(),
+            })
+        }
+        Err(e) => {
+            notes.push(format!("map image {}: {e}", p.display()));
+            None
+        }
+    }
+}
+
+impl Kind {
+    /// Which alignment a picture needs, from its shape: the WHDLoad
+    /// picture is 640x400, and scaled copies keep that 8:5 ratio; scans
+    /// of the paper map are about 1.42:1 (2203x1551).
+    pub fn detect(p: &Picture) -> Kind {
+        if (p.w, p.h) == (640, 400) {
+            return Kind::Whd;
+        }
+        let aspect = p.w as f64 / p.h.max(1) as f64;
+        let whd = (640.0f64 / 400.0).ln();
+        let scan = (2203.0f64 / 1551.0).ln();
+        if (aspect.ln() - whd).abs() < (aspect.ln() - scan).abs() {
+            Kind::Whd
+        } else {
+            Kind::Scan
+        }
+    }
+
+    /// The landmarks for this kind of picture.
+    pub fn landmarks(self) -> &'static [Landmark] {
+        match self {
+            Kind::Whd => WHD_LANDMARKS,
+            Kind::Scan => SCAN_LANDMARKS,
+        }
+    }
+}
+
+/// Finds and decodes the illustrated map. Returns notes about files
+/// that were found but could not be read. A path given by the player
+/// wins; then a picture the player put next to the game files or in the
+/// remake's folders; then the WHDLoad `Map` picture.
+pub fn find(explicit: Option<&Path>, amiga: Option<&Path>) -> (Option<Art>, Vec<String>) {
+    let mut notes = Vec::new();
     if let Some(p) = explicit {
         let a = try_file(p, &mut notes);
         return (a, notes);
     }
     let dirs = search_dirs(amiga);
     for d in &dirs {
+        if let Some(p) = find_ci(d, &IMAGE_NAMES) {
+            if let Some(a) = try_file(&p, &mut notes) {
+                return (Some(a), notes);
+            }
+        }
+    }
+    for d in &dirs {
         if let Some(p) = find_ci(d, &["Map"]) {
             if let Some(a) = try_file(&p, &mut notes) {
                 if a.kind == Kind::Whd {
                     return (Some(a), notes);
                 }
-            }
-        }
-    }
-    for d in &dirs {
-        if let Some(p) = find_ci(d, &IMAGE_NAMES) {
-            if let Some(a) = try_file(&p, &mut notes) {
-                return (Some(a), notes);
             }
         }
     }
@@ -359,25 +389,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let game = dir.join("TimesOfLore/data");
         std::fs::create_dir_all(&game).unwrap();
+        // Keep the remake's own folders out of this test.
+        let data = dir.join("xdg-data");
+        let config = dir.join("xdg-config");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &data);
+        std::env::set_var("XDG_CONFIG_HOME", &config);
         // Nothing: no art.
         let (a, _) = find_in(None, Some(&game), &[]);
         assert!(a.is_none());
-        // A user image next to the game files.
+        // A user image next to the game files that cannot be read is reported.
         let img = dir.join("TimesOfLore/map.png");
         std::fs::write(&img, b"not really").unwrap();
         let (_, notes) = find_in(None, Some(&game), &[]);
         assert_eq!(notes.len(), 1, "unreadable image reported");
-        // The WHD Map picture above the data folder wins over it.
+        // The WHD Map picture above the data folder is used if no user image can be.
         std::fs::write(dir.join("TimesOfLore/Map"), ilbm_2x2()).unwrap();
         let (a, _) = find_in(None, Some(&game), &[]);
-        let a = a.expect("WHD map");
-        assert_eq!(a.kind, Kind::Whd);
-        // An explicit path wins over everything; missing explicit: none.
+        assert!(a.is_none(), "2x2 ILBM is not the 640x400 map");
+        // An explicit path that cannot be read: none (generated map).
         let (a, _) = find_in(Some(&img), Some(&game), &[]);
         assert!(a.is_none());
         let (a, n) = find_in(Some(&dir.join("nope.png")), Some(&game), &[]);
         assert!(a.is_none() && n.len() == 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_picture_before_whd_map_and_explicit_first() {
+        let dir = std::env::temp_dir().join(format!("tol-mapart-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("TimesOfLore/data");
+        std::fs::create_dir_all(&game).unwrap();
+        let data = dir.join("xdg-data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &data);
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("xdg-config"));
+        // A stand-in for the WHDLoad Map picture: a 64x40 PNG (8:5).
+        let whd_png: &[u8] = &WHD_PNG;
+        std::fs::write(dir.join("TimesOfLore/Map"), whd_png).unwrap();
+        let (a, n) = find(None, Some(&game));
+        let a = a.unwrap_or_else(|| panic!("WHD-shaped picture: {n:?}"));
+        assert_eq!(a.kind, Kind::Whd);
+        // The player's own picture in the data folder wins over it.
+        let user = data.join("times-of-lore-remake");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("map.jpg"), SCAN_PNG).unwrap();
+        let (a, _) = find(None, Some(&game));
+        let a = a.expect("user picture");
+        assert_eq!(a.path, user.join("map.jpg"));
+        assert_eq!(a.kind, Kind::Scan);
+        // An explicit path wins over both.
+        let (a, _) = find(Some(&dir.join("TimesOfLore/Map")), Some(&game));
+        assert_eq!(a.unwrap().kind, Kind::Whd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SCAN_PNG: [u8; 79] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 22, 0, 0, 0, 15, 8,
+        2, 0, 0, 0, 111, 15, 168, 63, 0, 0, 0, 22, 73, 68, 65, 84, 120, 156, 99, 104, 160, 24, 48,
+        140, 26, 49, 106, 196, 168, 17, 67, 192, 8, 0, 222, 82, 239, 16, 106, 197, 213, 8, 0, 0, 0,
+        0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    const WHD_PNG: [u8; 186] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 64, 0, 0, 0, 40, 8,
+        2, 0, 0, 0, 193, 172, 107, 190, 0, 0, 0, 129, 73, 68, 65, 84, 120, 156, 213, 206, 65, 17,
+        0, 0, 12, 131, 48, 164, 87, 250, 68, 240, 224, 22, 5, 97, 207, 81, 7, 44, 234, 128, 69, 29,
+        176, 168, 3, 22, 117, 192, 162, 14, 88, 212, 1, 139, 58, 96, 81, 7, 44, 234, 128, 69, 29,
+        176, 168, 3, 22, 117, 192, 162, 14, 88, 212, 1, 139, 58, 96, 81, 7, 44, 234, 128, 69, 29,
+        176, 168, 3, 22, 117, 192, 162, 14, 88, 212, 1, 139, 58, 96, 81, 7, 44, 234, 128, 69, 29,
+        176, 168, 3, 22, 117, 192, 162, 14, 88, 212, 1, 139, 58, 96, 81, 7, 44, 234, 128, 69, 29,
+        176, 168, 3, 22, 117, 192, 162, 14, 88, 212, 1, 235, 0, 95, 127, 0, 226, 2, 204, 83, 54, 0,
+        0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    #[test]
+    fn alignment_from_picture_shape() {
+        let pic = |w, h| Picture {
+            w,
+            h,
+            px: vec![[0; 3]; w * h],
+        };
+        assert_eq!(Kind::detect(&pic(640, 400)), Kind::Whd);
+        assert_eq!(Kind::detect(&pic(320, 200)), Kind::Whd);
+        assert_eq!(Kind::detect(&pic(2203, 1551)), Kind::Scan);
+        assert_eq!(Kind::detect(&pic(1100, 775)), Kind::Scan);
     }
 
     fn find_in(
@@ -386,6 +483,23 @@ mod tests {
         _: &[u8],
     ) -> (Option<Art>, Vec<String>) {
         find(explicit, amiga)
+    }
+
+    #[test]
+    fn warp_inverse_round_trips() {
+        for (lm, w, h) in [
+            (SCAN_LANDMARKS, 2203usize, 1551usize),
+            (WHD_LANDMARKS, 640, 400),
+        ] {
+            let warp = Warp::new(lm, w, h).unwrap();
+            for x in (300..2000).step_by(100) {
+                for y in (50..1500).step_by(100) {
+                    let (px, py) = warp.map(x as f64, y as f64);
+                    let (bx, by) = warp.unmap(px, py);
+                    assert!((bx - x as f64).abs() < 0.01 && (by - y as f64).abs() < 0.01);
+                }
+            }
+        }
     }
 
     /// Thin-plate spline from control points.
@@ -436,12 +550,26 @@ mod tests {
         if p.is_dir() {
             let (a, notes) = find(None, Some(&p.join("data")));
             let whd = p.join("Map");
+            if let Some(a) = &a {
+                // A picture the player supplied wins over the WHD Map.
+                let user = IMAGE_NAMES.iter().any(|n| {
+                    a.path
+                        .file_name()
+                        .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(n))
+                });
+                assert!(
+                    user || a.path == whd,
+                    "unexpected source {}",
+                    a.path.display()
+                );
+            }
             if whd.is_file() {
-                let a = a.unwrap_or_else(|| panic!("WHD Map not found: {notes:?}"));
+                let (a, notes) = find(Some(&whd), Some(&p));
+                let a = a.unwrap_or_else(|| panic!("WHD Map not read: {notes:?}"));
                 assert_eq!(a.kind, Kind::Whd);
-                assert_eq!(a.path, whd);
                 assert_eq!((a.picture.w, a.picture.h), (640, 400));
             }
+            let _ = notes;
         }
         // The ADF has no map picture: no art unless the player adds one.
         if let Some(scan) = std::env::var_os("TOL_MAP_SCAN") {
@@ -579,5 +707,77 @@ impl Warp {
             sy += self.wy[i] * k;
         }
         (sx, sy)
+    }
+}
+
+impl Warp {
+    /// World tile for a picture pixel: the inverse of [`Warp::map`], by
+    /// Newton's method (used for the fog of war and the check overlay).
+    pub fn unmap(&self, px: f64, py: f64) -> (f64, f64) {
+        let n = self.pts.len();
+        // Start from the inverse of the affine part.
+        let (a, b, c) = (self.wx[n], self.wx[n + 1], self.wx[n + 2]);
+        let (d, e, f) = (self.wy[n], self.wy[n + 1], self.wy[n + 2]);
+        let det = b * f - c * e;
+        let (mut x, mut y) = if det.abs() > 1e-12 {
+            (
+                (f * (px - a) - c * (py - d)) / det,
+                (-e * (px - a) + b * (py - d)) / det,
+            )
+        } else {
+            (1000.0, 700.0)
+        };
+        let err = |x: f64, y: f64| {
+            let (mx, my) = self.map(x, y);
+            (mx - px).hypot(my - py)
+        };
+        // Newton with a line search, so it cannot run away.
+        for _ in 0..60 {
+            let (mx, my) = self.map(x, y);
+            let (rx, ry) = (mx - px, my - py);
+            if rx.abs() + ry.abs() < 1e-7 {
+                break;
+            }
+            let h = 0.5;
+            let (ax, ay) = self.map(x + h, y);
+            let (bx, by) = self.map(x, y + h);
+            let (jxx, jyx) = ((ax - mx) / h, (ay - my) / h);
+            let (jxy, jyy) = ((bx - mx) / h, (by - my) / h);
+            let jd = jxx * jyy - jxy * jyx;
+            if jd.abs() < 1e-12 {
+                break;
+            }
+            let dx = (jyy * rx - jxy * ry) / jd;
+            let dy = (-jyx * rx + jxx * ry) / jd;
+            let e0 = err(x, y);
+            let mut t = 1.0;
+            let mut moved = false;
+            for _ in 0..12 {
+                if err(x - t * dx, y - t * dy) < e0 {
+                    x -= t * dx;
+                    y -= t * dy;
+                    moved = true;
+                    break;
+                }
+                t /= 2.0;
+            }
+            if !moved {
+                break;
+            }
+        }
+        if err(x, y) > 1e-3 {
+            // Last resort: the landmark nearest in the picture.
+            let mut best = f64::INFINITY;
+            for &(lx, ly) in &self.pts {
+                let (mx, my) = self.map(lx, ly);
+                let d = (mx - px).hypot(my - py);
+                if d < best {
+                    best = d;
+                    x = lx;
+                    y = ly;
+                }
+            }
+        }
+        (x, y)
     }
 }

@@ -145,6 +145,9 @@ pub struct Settings {
     pub map_original: bool,
     /// A map picture given by the player (`map_image`), if any.
     pub map_image: String,
+    /// Show the added Tower/Temple/Prison/dungeon labels on the
+    /// illustrated map.
+    pub map_labels: bool,
 }
 
 /// Keyboard bindings as SDL key names (e.g. `Up`, `W`, `Space`,
@@ -213,6 +216,7 @@ impl Default for Settings {
             quest_compass: false,
             map_original: true,
             map_image: String::new(),
+            map_labels: false,
         }
     }
 }
@@ -265,6 +269,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "map", key: "map_reveal", label: "Map reveal", options: &["full", "explored"], help: "full: the whole map (the game came with a printed map); explored: only where you have been" },
     Entry { section: "map", key: "map_image", label: "Map image", options: &[], help: "path of a picture of the illustrated map (optional; otherwise looked for next to the game files)" },
     Entry { section: "map", key: "map_style", label: "Map style", options: &["original", "generated"], help: "original: the illustrated map from your own files, if one is found; generated: drawn from the tiles" },
+    Entry { section: "map", key: "map_labels", label: "Map labels on illustration", options: ON_OFF, help: "show the Tower, Temple, Prison and dungeon labels on the illustrated map (off: they would cover the art)" },
     Entry { section: "map", key: "quest_compass", label: "Quest compass", options: ON_OFF, help: "a small arrow at the edge of the play screen pointing to the current quest" },
     Entry { section: "gamepad", key: "stick_deadzone", label: "Stick dead zone", options: DEADZONES, help: "percent of stick travel ignored around the centre (raise it if the hero drifts)" },
     Entry { section: "gamepad", key: "rumble", label: "Rumble", options: ON_OFF, help: "the controller rumbles when you are hit or die" },
@@ -406,6 +411,7 @@ impl Settings {
             .into(),
             "quest_compass" => on_off(self.quest_compass),
             "map_image" => self.map_image.clone(),
+            "map_labels" => on_off(self.map_labels),
             "map_style" => if self.map_original {
                 "original"
             } else {
@@ -510,6 +516,7 @@ impl Settings {
                 }
             }
             "map_image" => self.map_image = v.trim().to_string(),
+            "map_labels" => self.map_labels = parse_bool(v)?,
             "map_reveal" => {
                 self.map_explored_only = match v.to_ascii_lowercase().as_str() {
                     "full" => false,

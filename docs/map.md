@@ -35,6 +35,8 @@ Settings (`settings.ini`, section `[map]`, also in Settings in the game):
   [The illustrated map](#the-illustrated-map)); generated draws the
   overview from the tiles.
 - `map_image` = path of a picture of the illustrated map (optional).
+- `map_labels` = on | off (default off): the added Tower, Temple,
+  Prison and dungeon labels on the illustrated map.
 - `quest_compass` = on | off (default off): a small arrow at the right
   edge of the play screen pointing toward the current objective.
 
@@ -114,15 +116,18 @@ runtime from your own files.
 Where the picture is looked for, in this order:
 
 1. `--map-image <file>`, else `map_image = <file>` in `settings.ini`.
-2. The `Map` file of a WHDLoad install (an IFF ILBM picture, 640x400,
-   16 grey shades, ByteKiller-compressed): in the game folder, or one or
-   two folders above it (the data is in `TimesOfLore/data`, `Map` in
-   `TimesOfLore`). The WHDLoad zip itself is not read; unpack it first.
-3. A picture named `map.png`, `map.jpg`, `map.jpeg`, `albareth.png`,
-   `albareth.jpg` or `albareth.jpeg` (any case) in the game folder or
-   one or two folders above it, then in
+2. A picture the player supplies, named `map.png`, `map.jpg`,
+   `map.jpeg`, `albareth.png`, `albareth.jpg` or `albareth.jpeg` (any
+   case): in the game folder or one or two folders above it (the
+   WHDLoad data is in `TimesOfLore/data`), then in
    `~/.local/share/times-of-lore-remake/` and
-   `~/.config/times-of-lore-remake/`. PNG and JPEG are read.
+   `~/.config/times-of-lore-remake/`. PNG and JPEG are read. A colour
+   scan of the paper map put here is used in preference to the
+   grayscale WHDLoad picture.
+3. The `Map` file of a WHDLoad install (an IFF ILBM picture, 640x400,
+   16 grey shades, ByteKiller-compressed), in the game folder or one or
+   two folders above it. The WHDLoad zip itself is not read; unpack it
+   first.
 
 The original floppy (ADF) has no map picture, so with the ADF the
 generated overview is used unless you add a picture. A scan or photo of
@@ -144,9 +149,20 @@ the picture (Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the
 Temple of Valwyn, the tower in the Dark Forest and the lone inn). The
 landmarks are plain numbers in `crates/tol/src/mapart.rs`
 (`SCAN_LANDMARKS` for scans of the paper map, `WHD_LANDMARKS` for the
-WHDLoad picture, which is cropped a little differently). At these
-landmarks the markers land exactly; between them the fit is smooth.
-The picture is scaled smoothly (bilinear, with averaging when shrunk).
+WHDLoad picture, which is cropped a little differently). Which set is
+used is decided from the picture itself, not from where it came from:
+the WHDLoad picture is 640x400 (8:5, also when scaled), scans of the
+paper map are about 1.42:1 (2203x1551); the closer aspect ratio wins.
+At these landmarks the markers land exactly; between them the fit is
+smooth.
+
+**View:** the whole-world view fits the entire picture into the map
+area, keeping its aspect ratio; if the shapes differ, the rest is the
+panel background (letterboxing). Nothing of the picture is cropped. The
+three zoom levels are the whole picture, 2x and 3x that size, so the
+closest level stays readable even on the 640x400 WHDLoad picture. The
+picture is scaled smoothly (bilinear, with averaging when shrunk). The
+view is kept over the picture when panning.
 
 **What stays the same:** the player and quest markers, the quest text,
 the three zoom levels and panning, the explored-mode fog (unexplored
@@ -155,9 +171,12 @@ building or dungeon the map shows the generated floor or dungeon view,
 as before; the overworld view opened from inside marks the building or
 entrance on the illustration.
 
-**Labels:** the illustration already names the towns, so the generated
-town names are hidden on it; the small "Tower", "Prison", "W dungeon"
-and "E dungeon" labels stay.
+**Labels:** the illustration already names the towns and the Temple of
+Valwyn, so on it the generated town names and the added "Tower",
+"Temple", "Prison", "W dungeon" and "E dungeon" labels are hidden by
+default (they would cover the art). `map_labels = on` (section `[map]`)
+shows the Tower, Temple, Prison and dungeon labels again. The player
+and quest markers are always drawn.
 
 **Checking the alignment:** `--do map,mapout,mapcheck` draws the
 generated overview half transparent over the illustration, with red
