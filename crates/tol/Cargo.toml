@@ -15,6 +15,7 @@ path = "src/main.rs"
 tol-amiga = { path = "../tol-amiga" }
 sdl2 = "0.37"
 png = "0.17"
+jpeg-decoder = { version = "0.3.2", default-features = false }
 
 [features]
 bundled = ["sdl2/bundled", "sdl2/static-link"]
