@@ -12,6 +12,7 @@ mod game;
 mod intro;
 mod items;
 mod map;
+mod mapart;
 mod menu;
 mod npcs;
 mod pad;
@@ -74,6 +75,8 @@ OPTIONS:
                           rhyder, treela, hampton, canestor, lone-inn)
     --save-to <slot>      With --screenshot: save after walking (inn = lodge)
     --classic             Amiga rules: every NES improvement off (not saved)
+    --map-image <file>    Picture of the illustrated map (PNG, JPEG or the
+                          WHDLoad Map picture) for the map screen
     --set <key=value>     Override one setting for this run (see settings.ini)
     --config <file>       Settings file (default
                           ~/.config/times-of-lore-remake/settings.ini)
@@ -135,6 +138,8 @@ struct Args {
     pad: Option<String>,
     /// `--menu intro[:N]`: show this page of the new-game intro.
     intro: Option<usize>,
+    /// `--map-image FILE`: picture of the illustrated map.
+    map_image: Option<PathBuf>,
     autofight: bool,
     score: Option<u32>,
     health: Option<i32>,
@@ -297,6 +302,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
             "--save-to" => a.save_to = Some(qol::parse_slot(&val()?)?),
             "--load" => a.load = Some(qol::parse_slot(&val()?)?),
             "--classic" => a.classic = true,
+            "--map-image" => a.map_image = Some(val()?.into()),
             "--set" => {
                 let v = val()?;
                 let (k, v) = v
@@ -622,6 +628,12 @@ pub(crate) struct Game {
     pub(crate) rumble: Option<pad::Rumble>,
     /// The map screen, while open.
     pub(crate) map: Option<map::MapView>,
+    /// The illustrated map, if one was found among the player's files.
+    pub(crate) map_art: Option<std::rc::Rc<mapart::Art>>,
+    /// `--map-image`.
+    pub(crate) map_image_arg: Option<PathBuf>,
+    /// Testing: draw the generated overview's landmarks over the map.
+    pub(crate) map_check: bool,
     /// Explored chunks of the world (fog of war), saved with the game.
     pub(crate) explored: map::Explored,
     /// The Prince has been spoken to (the map's quest marker).
@@ -724,6 +736,9 @@ impl Game {
             rebinding: None,
             rumble: None,
             map: None,
+            map_art: None,
+            map_image_arg: args.map_image.clone(),
+            map_check: false,
             explored: map::Explored::default(),
             prince_visited: false,
             scroll_travel: false,
@@ -1658,7 +1673,9 @@ fn main() -> ExitCode {
         };
     }
     let Loaded {
-        world, messages, ..
+        world,
+        messages,
+        amiga_path: loaded_amiga,
     } = loaded;
     if let Some(out) = &args.dump_sprites {
         return match &world {
@@ -1682,6 +1699,9 @@ fn main() -> ExitCode {
         };
     }
     let mut game = world.map(|w| Game::new(w, &args, settings.clone()));
+    if let Some(g) = &mut game {
+        g.load_map_art(loaded_amiga.as_deref());
+    }
     if let Some(out) = &args.screenshot {
         let frame = match &mut game {
             Some(g) => {

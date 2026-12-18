@@ -735,6 +735,8 @@ impl Game {
             }
             // Testing the map screen: map, mapin, mapout, mapworld.
             "map" => self.toggle_map(),
+            "mapstyle" => self.toggle_map_style(),
+            "mapcheck" => self.map_check = !self.map_check,
             "mapin" => self.map_zoom(1),
             "mapout" => self.map_zoom(-1),
             "mapworld" => {

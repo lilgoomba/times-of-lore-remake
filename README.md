@@ -29,7 +29,11 @@ player expects:
   [docs/nes-qol.md](docs/nes-qol.md).
 - **Map screen** (Remastered): M or the controller's RT opens a map of
   the world with where you are and where the current quest leads
-  ([docs/map.md](docs/map.md)).
+  ([docs/map.md](docs/map.md)). The overworld can show the original
+  illustrated map, read from your own files: the `Map` picture of a
+  WHDLoad install, or a scan you put next to the game files or in
+  `~/.local/share/times-of-lore-remake/` as `map.png` / `map.jpg`, or
+  give with `--map-image`. It is not distributed with the remake.
 - **Widescreen** (later).
 
 See [ROADMAP.md](ROADMAP.md) for the plan and

@@ -141,6 +141,10 @@ pub struct Settings {
     pub map_explored_only: bool,
     /// A small arrow on the play screen pointing to the quest.
     pub quest_compass: bool,
+    /// The illustrated map when one is found (else the generated one).
+    pub map_original: bool,
+    /// A map picture given by the player (`map_image`), if any.
+    pub map_image: String,
 }
 
 /// Keyboard bindings as SDL key names (e.g. `Up`, `W`, `Space`,
@@ -207,6 +211,8 @@ impl Default for Settings {
             map: true,
             map_explored_only: false,
             quest_compass: false,
+            map_original: true,
+            map_image: String::new(),
         }
     }
 }
@@ -257,6 +263,8 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "keys", key: "map_key", label: "Key: map", options: &[], help: "" },
     Entry { section: "map", key: "map", label: "Map screen", options: ON_OFF, help: "the map with your position and the current quest (Remastered; off in Classic)" },
     Entry { section: "map", key: "map_reveal", label: "Map reveal", options: &["full", "explored"], help: "full: the whole map (the game came with a printed map); explored: only where you have been" },
+    Entry { section: "map", key: "map_image", label: "Map image", options: &[], help: "path of a picture of the illustrated map (optional; otherwise looked for next to the game files)" },
+    Entry { section: "map", key: "map_style", label: "Map style", options: &["original", "generated"], help: "original: the illustrated map from your own files, if one is found; generated: drawn from the tiles" },
     Entry { section: "map", key: "quest_compass", label: "Quest compass", options: ON_OFF, help: "a small arrow at the edge of the play screen pointing to the current quest" },
     Entry { section: "gamepad", key: "stick_deadzone", label: "Stick dead zone", options: DEADZONES, help: "percent of stick travel ignored around the centre (raise it if the hero drifts)" },
     Entry { section: "gamepad", key: "rumble", label: "Rumble", options: ON_OFF, help: "the controller rumbles when you are hit or die" },
@@ -397,6 +405,13 @@ impl Settings {
             }
             .into(),
             "quest_compass" => on_off(self.quest_compass),
+            "map_image" => self.map_image.clone(),
+            "map_style" => if self.map_original {
+                "original"
+            } else {
+                "generated"
+            }
+            .into(),
             "stick_deadzone" => self.stick_deadzone.to_string(),
             "rumble" => on_off(self.rumble),
             "pad_prompts" => self.pad_prompts.into(),
@@ -487,6 +502,14 @@ impl Settings {
             "rumble" => self.rumble = parse_bool(v)?,
             "map" => self.map = parse_bool(v)?,
             "quest_compass" => self.quest_compass = parse_bool(v)?,
+            "map_style" => {
+                self.map_original = match v.trim().to_ascii_lowercase().as_str() {
+                    "original" => true,
+                    "generated" => false,
+                    _ => return Err(format!("expected original or generated, got {v:?}")),
+                }
+            }
+            "map_image" => self.map_image = v.trim().to_string(),
             "map_reveal" => {
                 self.map_explored_only = match v.to_ascii_lowercase().as_str() {
                     "full" => false,

@@ -809,6 +809,18 @@ impl Game {
             };
         } else {
             // The overworld.
+            let art = if self.use_original_map() {
+                self.map_art.clone()
+            } else {
+                None
+            };
+            let warp = art.as_ref().and_then(|a| {
+                let lm = match a.kind {
+                    crate::mapart::Kind::Whd => crate::mapart::WHD_LANDMARKS,
+                    crate::mapart::Kind::Scan => crate::mapart::SCAN_LANDMARKS,
+                };
+                crate::mapart::Warp::new(lm, a.picture.w, a.picture.h)
+            });
             let scale = if self.state.inside.is_some() || self.state.dungeon.is_some() {
                 ZOOMS[m.zoom.max(1)]
             } else {
@@ -854,17 +866,95 @@ impl Game {
                     }
                     let c = if fog && !self.explored.seen(tx, ty) {
                         [22, 20, 30]
+                    } else if let (Some(art), Some(warp)) = (&art, &warp) {
+                        // The middle of this pixel, and of the one to the
+                        // right and below, to average the picture over
+                        // the pixel when it is shrunk.
+                        let cx = origin.0 + (sx as f64 + 0.5) * scale;
+                        let cy = origin.1 + (sy as f64 + 0.5) * scale;
+                        let (ix, iy) = warp.map(cx, cy);
+                        let (rx, ry) = warp.map(cx + scale, cy);
+                        let (bx, by) = warp.map(cx, cy + scale);
+                        let step = ((rx - ix).hypot(ry - iy)).max((bx - ix).hypot(by - iy));
+                        let n = (step.round() as i64).clamp(1, 4);
+                        let mut acc = [0u32; 3];
+                        for j in 0..n {
+                            for i in 0..n {
+                                let ox = (i as f64 + 0.5) / n as f64 - 0.5;
+                                let oy = (j as f64 + 0.5) / n as f64 - 0.5;
+                                let px = ix + ox * (rx - ix) + oy * (bx - ix);
+                                let py = iy + ox * (ry - iy) + oy * (by - iy);
+                                let c = if px < 0.0
+                                    || py < 0.0
+                                    || px >= art.picture.w as f64
+                                    || py >= art.picture.h as f64
+                                {
+                                    PANEL
+                                } else {
+                                    art.picture.sample(px, py)
+                                };
+                                for k in 0..3 {
+                                    acc[k] += c[k] as u32;
+                                }
+                            }
+                        }
+                        [
+                            (acc[0] / (n * n) as u32) as u8,
+                            (acc[1] / (n * n) as u32) as u8,
+                            (acc[2] / (n * n) as u32) as u8,
+                        ]
                     } else {
                         ov.at(tx, ty)
                     };
                     f.put((ax + sx) as usize, (ay + sy) as usize, c);
                 }
             }
+            // Check overlay: the generated overview, half transparent.
+            if self.map_check {
+                for sy in 0..ah {
+                    for sx in 0..aw {
+                        let tx = (origin.0 + (sx as f64 + 0.5) * scale).floor() as i64;
+                        let ty = (origin.1 + (sy as f64 + 0.5) * scale).floor() as i64;
+                        if !(LAND_X0..2048).contains(&tx) || !(0..LAND_H).contains(&ty) {
+                            continue;
+                        }
+                        if (sx + sy) % 2 == 0 {
+                            f.put((ax + sx) as usize, (ay + sy) as usize, ov.at(tx, ty));
+                        }
+                    }
+                }
+            }
+            if self.map_check {
+                let mut spots: Vec<(i64, i64)> = Vec::new();
+                for t in crate::travel::TOWNS {
+                    if let Some(b) = crate::travel::area_centre(&self.world, t) {
+                        spots.push(b);
+                    }
+                }
+                spots.push(tower);
+                for t in [Target::Building(46), Target::Building(PRISON_SLOT)] {
+                    spots.extend(self.target_tile(t));
+                }
+                spots.push(DUNGEON_WEST);
+                spots.push(DUNGEON_EAST);
+                for (tx, ty) in spots {
+                    let (sx, sy) = proj.to_screen(tx, ty);
+                    for k in -4..=4i64 {
+                        if k.abs() > 1 {
+                            put(f, sx + k, sy, [255, 0, 0]);
+                            put(f, sx, sy + k, [255, 0, 0]);
+                        }
+                    }
+                }
+            }
             // Labels.
             let mut labels: Vec<((i64, i64), &str)> = Vec::new();
-            for t in crate::travel::TOWNS {
-                if let Some(b) = crate::travel::area_centre(&self.world, t) {
-                    labels.push((b, t.name));
+            // The illustration has its own names for the towns.
+            if art.is_none() {
+                for t in crate::travel::TOWNS {
+                    if let Some(b) = crate::travel::area_centre(&self.world, t) {
+                        labels.push((b, t.name));
+                    }
                 }
             }
             labels.push((tower, "Tower"));
@@ -1034,7 +1124,18 @@ impl Game {
             crate::pad::Device::Keyboard => "-/+ zoom",
             crate::pad::Device::Pad(_) => "LB/RB zoom",
         };
-        let hint = format!("{zoom}  arrows pan  {map}/{back} close");
+        let style = if self.map_art.is_none() {
+            String::new()
+        } else {
+            match self.device {
+                crate::pad::Device::Keyboard => "  V style".to_string(),
+                crate::pad::Device::Pad(_) => {
+                    let fam = self.prompt_family().unwrap_or(crate::pad::Family::Xbox);
+                    format!("  {} style", fam.label(crate::pad::Button::LeftTrigger))
+                }
+            }
+        };
+        let hint = format!("{zoom}  arrows pan{style}  {map}/{back} close");
         hint.chars()
             .take((self.settings.view.frame_size().0 - 8) / 6)
             .collect()
@@ -1277,6 +1378,7 @@ impl Game {
         match k {
             K::Minus | K::KpMinus => self.map_zoom(-1),
             K::Equals | K::Plus | K::KpPlus => self.map_zoom(1),
+            K::V => self.toggle_map_style(),
             _ => {}
         }
     }
@@ -1300,6 +1402,7 @@ impl Game {
         match b {
             Button::LeftShoulder => self.map_zoom(-1),
             Button::RightShoulder => self.map_zoom(1),
+            Button::LeftTrigger => self.toggle_map_style(),
             _ => {
                 if let Some(n) = b.dpad() {
                     self.map_nav(n);
@@ -1443,5 +1546,35 @@ mod mapping_tests {
         assert_eq!(key_list("M"), vec![Keycode::M]);
         assert_eq!(key_list("M, Tab"), vec![Keycode::M, Keycode::Tab]);
         assert!(key_list("").is_empty());
+    }
+}
+
+impl Game {
+    /// Looks for the illustrated map among the player's files.
+    pub(crate) fn load_map_art(&mut self, amiga: Option<&std::path::Path>) {
+        let explicit = self.map_image_arg.clone().or_else(|| {
+            let s = self.settings.map_image.trim();
+            (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+        });
+        let (art, notes) = crate::mapart::find(explicit.as_deref(), amiga);
+        for n in notes {
+            eprintln!("tol: {n}");
+        }
+        if let (Some(a), true) = (&art, std::env::var_os("TOL_MAP_VERBOSE").is_some()) {
+            eprintln!("tol: illustrated map: {}", a.path.display());
+        }
+        self.map_art = art.map(std::rc::Rc::new);
+    }
+
+    /// Whether the map screen draws the illustration.
+    pub(crate) fn use_original_map(&self) -> bool {
+        self.settings.map_original && self.map_art.is_some()
+    }
+
+    /// Switches between the illustrated and the generated map.
+    pub(crate) fn toggle_map_style(&mut self) {
+        if self.map_art.is_some() {
+            self.settings.map_original = !self.settings.map_original;
+        }
     }
 }

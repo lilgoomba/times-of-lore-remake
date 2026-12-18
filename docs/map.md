@@ -30,6 +30,11 @@ Settings (`settings.ini`, section `[map]`, also in Settings in the game):
   have been in, and the ones around them. Explored chunks are kept in
   saved games (`explored = ...`); saves from before this feature load as
   "nothing explored yet".
+- `map_style` = original | generated (default original): original draws
+  the illustrated map on the overworld when a picture is found (see
+  [The illustrated map](#the-illustrated-map)); generated draws the
+  overview from the tiles.
+- `map_image` = path of a picture of the illustrated map (optional).
 - `quest_compass` = on | off (default off): a small arrow at the right
   edge of the play screen pointing toward the current objective.
 
@@ -97,3 +102,63 @@ the zoom, and `mapworld` opens the overworld from inside a building.
 ## Code
 
 `crates/tol/src/map.rs`.
+
+## The illustrated map
+
+The original game came with a printed, illustrated map of Albareth. The
+map screen can show that picture on the overworld instead of the
+overview drawn from the tiles. **The picture is not part of this
+repository or of the AppImage**: like the game data, it is read at
+runtime from your own files.
+
+Where the picture is looked for, in this order:
+
+1. `--map-image <file>`, else `map_image = <file>` in `settings.ini`.
+2. The `Map` file of a WHDLoad install (an IFF ILBM picture, 640x400,
+   16 grey shades, ByteKiller-compressed): in the game folder, or one or
+   two folders above it (the data is in `TimesOfLore/data`, `Map` in
+   `TimesOfLore`). The WHDLoad zip itself is not read; unpack it first.
+3. A picture named `map.png`, `map.jpg`, `map.jpeg`, `albareth.png`,
+   `albareth.jpg` or `albareth.jpeg` (any case) in the game folder or
+   one or two folders above it, then in
+   `~/.local/share/times-of-lore-remake/` and
+   `~/.config/times-of-lore-remake/`. PNG and JPEG are read.
+
+The original floppy (ADF) has no map picture, so with the ADF the
+generated overview is used unless you add a picture. A scan or photo of
+your paper map works; crop it to the map itself, because the alignment
+is given as fractions of the picture's size.
+
+If no picture is found, or it cannot be read (a message goes to
+standard error), the generated overview is used.
+
+**Switching:** while the map is open, **V** (keyboard) or **LT**
+(controller) switches between the illustrated and the generated map,
+when a picture is available. The hint line shows "V style" / "LT style"
+then. The choice is for this session; `map_style` sets the start.
+
+**Alignment:** the illustration is hand-drawn and not to scale, so the
+markers are placed with a thin-plate spline: an affine mapping plus a
+smooth correction through landmarks that exist in both the world and
+the picture (Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the
+Temple of Valwyn, the tower in the Dark Forest and the lone inn). The
+landmarks are plain numbers in `crates/tol/src/mapart.rs`
+(`SCAN_LANDMARKS` for scans of the paper map, `WHD_LANDMARKS` for the
+WHDLoad picture, which is cropped a little differently). At these
+landmarks the markers land exactly; between them the fit is smooth.
+The picture is scaled smoothly (bilinear, with averaging when shrunk).
+
+**What stays the same:** the player and quest markers, the quest text,
+the three zoom levels and panning, the explored-mode fog (unexplored
+chunks are darkened on the picture too), and the prompts. Inside a
+building or dungeon the map shows the generated floor or dungeon view,
+as before; the overworld view opened from inside marks the building or
+entrance on the illustration.
+
+**Labels:** the illustration already names the towns, so the generated
+town names are hidden on it; the small "Tower", "Prison", "W dungeon"
+and "E dungeon" labels stay.
+
+**Checking the alignment:** `--do map,mapout,mapcheck` draws the
+generated overview half transparent over the illustration, with red
+crosses at the towns and landmarks (for screenshots only).
