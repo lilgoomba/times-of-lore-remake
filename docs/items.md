@@ -231,5 +231,29 @@ A killed monster sometimes drops an item (the roll is in
 [combat.md](combat.md)):
 
 - only outdoors;
-- a random pool item, placed at the monster's tile + (1, 1), floor 3,
-  building −1, owner `$81`.
+- an item type from the drop table, if a spare pool item of that type
+  is free, placed at the monster's tile + (1, 1), floor 3, building
+  −1, owner `$81`.
+
+The table is indexed by `(rand & 0x1F) >> 1`:
+
+| Build | Table (16 entries) |
+| --- | --- |
+| ADF (`$41CC`) | 23, 24, 41, 42, 44, 44, 0, 23, 2, 24, 4, 41, 5, 42, **43**, 44 |
+| WHDLoad (`$420C`) | 0, 24, 23, 44, 1, 24, 23, 44, 2, 23, 24, 44, 4, 24, 23, 5 |
+
+The pool holds green and white potions, brown and white scrolls,
+bags of gold, food, and one spare slot of **type 43**. Type 43 is past
+the 43 names (types 0–42), and its icon (43) is a solid black square.
+The arrows 41 and 42 and type 44 have no pool item, so those entries
+drop nothing. So the ADF build can drop type 43, which shows as
+"item 43" with no picture.
+
+`tol` used to pick any spare pool item at random, so it could drop
+type 43 in both builds (a bandit's "item 43"). It now reads the
+table of the loaded build and follows it, except that a type without
+a name never drops **[tol]**. Drops are bags of gold, food, the green
+and white potions and the brown and white scrolls (WHDLoad: also the
+brown potion once it is back in the pool). A save from before this
+fix that holds item 43 in the pack or on the ground loses it on
+loading; the slot goes back to the pool.

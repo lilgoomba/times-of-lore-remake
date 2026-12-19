@@ -789,6 +789,8 @@ impl Game {
         self.items.food = o.start.food;
         self.items.scroll_charges = o.start.scroll.min(255) as u8;
         self.items.potion_charges = o.start.potion.min(255) as u8;
+        self.items.drop_table = items::drop_table(&self.world.prog);
+        self.items.named = o.item_names.iter().map(|n| !n.is_empty()).collect();
         self.people = npcs::People::new(o);
         self.people.schedules = self.world.schedules.clone();
         self.talk_flags = npcs::Flags {
@@ -3341,6 +3343,120 @@ mod combat_fix_tests {
             changed <= star_opaque,
             "orc: changed {changed}, star covers {star_opaque}"
         );
+    }
+}
+
+#[cfg(test)]
+mod dump_icons_tmp {
+    use super::*;
+    #[test]
+    fn dump() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        println!("icons {}", world.icons.len());
+        let mut out = Vec::new();
+        for (n, ic) in world.icons.iter().enumerate() {
+            let cnt = ic.iter().filter(|p| p.is_some()).count();
+            println!("ICON {n} opaque {cnt}");
+            for p in ic.iter() {
+                match p {
+                    Some(c) => out.extend_from_slice(c),
+                    None => out.extend_from_slice(&[255, 0, 255]),
+                }
+            }
+        }
+        std::fs::write("/tmp/icons.rgb", out).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod dump_prog_tmp {
+    use super::*;
+    #[test]
+    fn dump() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        std::fs::write("/tmp/prog.bin", &world.prog).unwrap();
+        println!("PROG {}", world.prog.len());
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    /// With the real game files (ADF or WHDLoad): the drop table is
+    /// read, and every monster drop is a named item with an icon, or
+    /// nothing; never "item 43".
+    #[test]
+    fn every_monster_drop_is_a_named_item_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        assert_eq!(g.items.drop_table.len(), 16, "drop table found");
+        let names = g.world.objects.item_names.clone();
+        let mut drops = std::collections::BTreeSet::new();
+        for round in 0..20 {
+            g.reset_objects();
+            for r in 0..64u16 {
+                let rand = r.wrapping_mul(977).wrapping_add(round * 31);
+                if let Some(ty) = g.items.drop_from_monster(50, 60, rand) {
+                    assert!(
+                        names.get(ty as usize).is_some_and(|n| !n.is_empty()),
+                        "drop type {ty} has no name"
+                    );
+                    assert!(!g.item_name(ty).starts_with("item "), "type {ty}");
+                    let icon = &g.world.icons[ty as usize];
+                    assert!(
+                        icon.iter().any(|p| p.is_some_and(|c| c != [0, 0, 0])),
+                        "drop type {ty} has no visible icon"
+                    );
+                    drops.insert(ty);
+                }
+                // Put dropped items back so the pool stays stocked.
+                for s in g.items.slots.iter_mut() {
+                    if s.owner == tol_amiga::objects::OWNER_DROPPED {
+                        s.owner = tol_amiga::objects::OWNER_POOL;
+                        s.x = -1;
+                    }
+                }
+            }
+        }
+        assert!(drops.contains(&items::GOLD) && drops.contains(&items::FOOD));
+        assert!(!drops.contains(&43));
+    }
+
+    /// An old save holding "item 43" loads without it.
+    #[test]
+    fn old_save_with_item_43_loads_cleanly_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        let slot43 = g.items.slots.iter().position(|s| s.ty == 43).unwrap();
+        g.items.slots[slot43].owner = tol_amiga::objects::OWNER_PLAYER;
+        g.items.slots[slot43].x = -1;
+        g.items.pack.push(slot43);
+        assert!(g.items.held().contains(&43));
+        let saved = g.snapshot();
+        g.items.pack.clear();
+        g.restore(&saved);
+        assert!(!g.items.held().contains(&43), "item 43 removed on load");
+        assert!(!g.items.pack.contains(&slot43));
     }
 }
 

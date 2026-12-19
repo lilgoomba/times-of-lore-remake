@@ -5,6 +5,26 @@
 
 use tol_amiga::objects::{ItemInit, OWNER_DROPPED, OWNER_MAP, OWNER_PLAYER, OWNER_POOL};
 
+/// The monster drop table (`$41DC`): `andi.w #$1F,d3; lsr.w #1,d3;
+/// move.b TABLE(pc,d3.w),d0`. Returns its 16 item types, or empty.
+pub fn drop_table(prog: &[u8]) -> Vec<u8> {
+    let sig = [0x02, 0x43, 0x00, 0x1F, 0xE2, 0x4B, 0x10, 0x3B];
+    let Some(i) = prog.windows(sig.len()).position(|w| w == sig) else {
+        return Vec::new();
+    };
+    let ext = i + 8;
+    if prog.get(ext..ext + 2).is_none() {
+        return Vec::new();
+    }
+    // The stored displacement is relocated in these programs; the table
+    // sits 0x24 bytes before the extension word in both the ADF and
+    // WHDLoad builds.
+    let start = ext.wrapping_sub(0x24);
+    prog.get(start..start + 16)
+        .map(|t| t.to_vec())
+        .unwrap_or_default()
+}
+
 /// Item types (`$B864` order).
 pub const GREEN_POTION: u8 = 0;
 pub const BROWN_POTION: u8 = 1;
@@ -111,6 +131,11 @@ pub struct Items {
     pub scroll_charges: u8,
     pub potion_charges: u8,
     pub thrown: Option<Thrown>,
+    /// The monster drop table (`$41CC`, 16 item types), read from the
+    /// game program; empty if it was not found.
+    pub drop_table: Vec<u8>,
+    /// Item types that have a name in the game's name table.
+    pub named: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +184,32 @@ impl Items {
             scroll_charges: 3,
             potion_charges: 3,
             thrown: None,
+            drop_table: Vec::new(),
+            named: Vec::new(),
+        }
+    }
+
+    /// Whether item type `ty` has a name (and so an icon): types past
+    /// the name table, such as 43, are spare slots with no picture.
+    pub fn is_named(&self, ty: u8) -> bool {
+        self.named.get(ty as usize).copied().unwrap_or(false)
+    }
+
+    /// Takes unnamed items (type 43 and the like) out of the pack and
+    /// off the ground, back to the spare pool: old saves can hold one
+    /// a monster dropped.
+    pub fn remove_unnamed(&mut self) {
+        if self.named.is_empty() {
+            return;
+        }
+        let bad: Vec<usize> = (0..self.slots.len())
+            .filter(|&i| !self.is_named(self.slots[i].ty))
+            .collect();
+        for i in bad {
+            self.pack.retain(|&p| p != i);
+            if self.slots[i].owner != OWNER_POOL {
+                self.return_to_pool(i);
+            }
         }
     }
 
@@ -286,16 +337,35 @@ impl Items {
         true
     }
 
-    /// A monster's drop (`$41DC`): a spare pool item appears at tile
-    /// (x+1, y+1), outdoors. Returns its type.
+    /// A monster's drop (`$41DC`): the table entry
+    /// `(rand & 0x1F) >> 1` gives an item type, and a spare pool item
+    /// of that type appears at tile (x+1, y+1), outdoors. Nothing drops
+    /// if no such pool item is free, or if the type has no name (43 on
+    /// the ADF disk, whose icon is a black square). Without a table
+    /// (not found in the program) any named pool item is chosen.
+    /// Returns the dropped type.
     pub fn drop_from_monster(&mut self, x: i64, y: i64, rand: u16) -> Option<u8> {
+        let want = if self.drop_table.is_empty() {
+            None
+        } else {
+            Some(self.drop_table[((rand & 0x1F) >> 1) as usize % self.drop_table.len()])
+        };
         let pool: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| self.slots[i].owner == OWNER_POOL)
+            .filter(|&i| {
+                let s = self.slots[i];
+                s.owner == OWNER_POOL
+                    && want.map_or(true, |w| s.ty == w)
+                    && (self.named.is_empty() || self.is_named(s.ty))
+            })
             .collect();
         if pool.is_empty() {
             return None;
         }
-        let slot = pool[rand as usize % pool.len()];
+        let slot = if want.is_some() {
+            pool[0]
+        } else {
+            pool[rand as usize % pool.len()]
+        };
         let s = &mut self.slots[slot];
         s.owner = OWNER_DROPPED;
         s.x = (x + 1) as i16;
@@ -636,5 +706,56 @@ mod tests {
         it.take(1, 0);
         it.throw(100, 100, 1, 0);
         assert_eq!(fly(&mut it, classic, 1000), Flight::Returned);
+    }
+    fn pool_item(ty: u8, x: i16, owner: i16) -> ItemInit {
+        ItemInit {
+            ty,
+            x,
+            y: x,
+            layer: 3,
+            building: -1,
+            owner,
+        }
+    }
+
+    #[test]
+    fn monster_drops_follow_the_table_and_skip_unnamed_types() {
+        let mut v = init();
+        v.push(pool_item(43, -1, OWNER_POOL));
+        v.push(pool_item(GOLD, -1, OWNER_POOL));
+        let mut it = Items::new(&v);
+        // ADF table.
+        it.drop_table = vec![23, 24, 41, 42, 44, 44, 0, 23, 2, 24, 4, 41, 5, 42, 43, 44];
+        it.named = vec![true; 43];
+        // Index 14 is type 43: nothing drops.
+        assert_eq!(it.drop_from_monster(50, 60, 14 << 1), None);
+        // Index 0 is the bag of gold.
+        assert_eq!(it.drop_from_monster(50, 60, 0), Some(GOLD));
+        // Index 6 is the green potion.
+        assert_eq!(it.drop_from_monster(50, 60, 6 << 1), Some(GREEN_POTION));
+        // Index 2 is an arrow (41), which has no pool item.
+        assert_eq!(it.drop_from_monster(50, 60, 2 << 1), None);
+        for s in &it.slots {
+            assert!(s.ty != 43 || s.owner == OWNER_POOL);
+        }
+    }
+
+    #[test]
+    fn unnamed_items_leave_the_pack_and_the_ground() {
+        let mut v = init();
+        v.push(pool_item(43, 10, OWNER_DROPPED));
+        let mut it = Items::new(&v);
+        let last = it.slots.len() - 1;
+        it.slots[last].owner = OWNER_PLAYER;
+        it.pack.push(last);
+        it.slots[0].owner = OWNER_DROPPED;
+        // Without names known nothing is touched.
+        it.remove_unnamed();
+        assert!(it.pack.contains(&last));
+        it.named = vec![true; 43];
+        it.remove_unnamed();
+        assert!(!it.pack.contains(&last));
+        assert_eq!(it.slots[last].owner, OWNER_POOL);
+        assert!(it.held().iter().all(|&t| t != 43));
     }
 }
