@@ -24,6 +24,26 @@ const WANDER_RANGE: i64 = 12;
 /// Sub-tile step of a wandering person, in pixels (`$370E`).
 const WANDER_STEP: i8 = 4;
 
+/// Kinds whose frames are idle poses rather than walk or fight frames,
+/// seen from above with one base cell for every facing: the innkeeper
+/// (kind 1, cells 17-21: wiping a mug behind the bar) and two townsfolk
+/// (kinds 2 and 3, cells 22-24 and 25-27: arms moving). The Amiga only
+/// steps these frames while the person fights or walks, so standing
+/// people stay on frame 0; `idle_animations` plays them anyway.
+pub const IDLE_KINDS: &[u8] = &[1, 2, 3];
+/// Updates each idle frame is shown (the world updates about 17 times a
+/// second).
+pub const IDLE_FRAME_UPDATES: u64 = 8;
+
+/// The idle frame of a standing person of an idle kind, `None` for
+/// other people. Each person starts at its own point in the cycle.
+pub fn idle_frame(p: &Person, frames: usize, update: u64) -> Option<usize> {
+    if p.state != STANDING || !IDLE_KINDS.contains(&p.kind) || frames < 2 {
+        return None;
+    }
+    Some(((update / IDLE_FRAME_UPDATES + p.slot as u64) % frames as u64) as usize)
+}
+
 /// AI states (`$1165C`).
 pub const WALKING: i16 = 0;
 pub const STANDING: i16 = 2;
@@ -888,5 +908,46 @@ mod tests {
             p.update(t, 5, &mut rand, &g);
         }
         assert_eq!(p.list[1].state, WANDERING);
+    }
+    #[test]
+    fn idle_frames_cycle_for_standing_idle_kinds() {
+        let mut p = Person {
+            slot: 6,
+            x: 0,
+            y: 0,
+            home: (0, 0),
+            kind: INNKEEPER,
+            dir: 0,
+            layer: 1,
+            building: 0,
+            gone: false,
+            frame: 0,
+            state: STANDING,
+            pc: 0,
+            target: None,
+            steps: 0,
+            sub: (0, 0),
+        };
+        // The innkeeper: five frames, each held IDLE_FRAME_UPDATES.
+        let seen: Vec<usize> = (0..5)
+            .map(|k| idle_frame(&p, 5, k * IDLE_FRAME_UPDATES).unwrap())
+            .collect();
+        let mut sorted = seen.clone();
+        sorted.sort();
+        assert_eq!(sorted, [0, 1, 2, 3, 4], "{seen:?}");
+        assert_eq!(idle_frame(&p, 5, 5 * IDLE_FRAME_UPDATES), Some(seen[0]));
+        // Walking, fighting or wandering people keep their own frames.
+        for st in [WALKING, 1, WANDERING, 3] {
+            p.state = st;
+            assert_eq!(idle_frame(&p, 5, 0), None);
+        }
+        p.state = STANDING;
+        // Kinds with walk frames, and kinds with one frame, stay put.
+        p.kind = 29;
+        assert_eq!(idle_frame(&p, 2, 0), None);
+        p.kind = 12;
+        assert_eq!(idle_frame(&p, 1, 0), None);
+        p.kind = 2;
+        assert!(idle_frame(&p, 3, 0).is_some());
     }
 }

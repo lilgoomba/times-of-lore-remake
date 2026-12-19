@@ -68,6 +68,38 @@ innkeeper state 2, no schedule moves them, and there is no tile
 animation behind the bars. **The Amiga never animates a standing
 innkeeper**; the five cells are only seen if one fights.
 
+Checked again in both builds (ADF and WHDLoad `AM-GAME`): the people
+update (`$3082`) skips state 2 and negative states, and sends states 3
+and 5 to `rts` (`$3682`); states 0, 1 and 4 are the only ones that reach
+`$3958`. The frame `$115CC` is written only by the places listed above,
+in the WHDLoad build as well (its frame array is `$1166A`). The WHDLoad
+build adds one state writer, at `$33AA`, which sets state 4 (wander)
+when a walker has no target, and its day reset (`$26C0`) only reads the
+state. So both builds leave standing people on frame 0.
+
+What the frames show (sprite cells, `$2DA0` base + frame):
+
+| Kind | Cells | Frames | People | Frames show |
+| --- | --- | --- | --- | --- |
+| 1 innkeeper | 17-21, one base for all facings | 5 | 7 innkeepers, all standing | holding and wiping a mug: the mug and the arms move from frame to frame |
+| 2 townsfolk | 22-24, one base | 3 | 3 standing | seen from above, arms and body shift |
+| 3 townsfolk | 25-27, one base | 3 | 3 standing | seen from above, arms raised and lowered |
+| 9, 10, 11, 19, 20, 25, 26, 29, 30 | one base per facing | 2 | walkers, wanderers, standing guards and others | the two walk steps of that facing |
+
+Kinds with 1 frame (Regent, Warden, Archmage, Lyche, Grey Abbot,
+prisoners, castle guards of kind 27, and others) have nothing to play.
+Kinds 5 (2 frames), 16 (4), 18 (2), 22 (5: a candle flame) and 23 (6)
+have several frames but no person in the start table uses them.
+
+**Idle animations [tol]:** with `idle_animations = on` (the Remastered
+default; off in `--classic`, section `[game]`), a standing person
+(state 2) of kind 1, 2 or 3 plays its idle frames, one frame every 8
+world updates (about half a second), each person starting at its own
+point in the cycle. The kinds with two frames per facing are left
+alone, since those frames are walk steps and would look like walking
+on the spot. Walking, wandering and fighting people keep the Amiga's
+frames.
+
 ### Schedules [code]
 
 `$1E56` runs every 4 passes (`$16BA`, `counter & 3 == 0`) and calls

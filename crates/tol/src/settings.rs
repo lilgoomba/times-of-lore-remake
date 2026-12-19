@@ -116,6 +116,9 @@ pub struct Settings {
     pub protect_townspeople: bool,
     pub walk_ramp: bool,
     pub safe_towns: bool,
+    /// Standing innkeepers and townsfolk whose sprite set has idle
+    /// frames play them (the Amiga leaves them on one frame).
+    pub idle_animations: bool,
     // [video]
     pub view: View,
     pub fullscreen: bool,
@@ -200,6 +203,7 @@ impl Default for Settings {
             protect_townspeople: true,
             walk_ramp: true,
             safe_towns: true,
+            idle_animations: true,
             view: View::Full,
             fullscreen: false,
             scale: 3,
@@ -249,6 +253,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "game", key: "protect_townspeople", label: "Protect townsfolk", options: ON_OFF, help: "townspeople are hard to hit by accident (needs NPCs and combat)" },
     Entry { section: "game", key: "walk_ramp", label: "Walk ramp", options: ON_OFF, help: "start walking at half speed and pick up speed (NES); off: full speed at once (Amiga). Not with the boots" },
     Entry { section: "game", key: "safe_towns", label: "Safe towns", options: ON_OFF, help: "no monsters appear inside towns; off: they can, mostly at night (Amiga)" },
+    Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames; off: one frame, as on the Amiga" },
     Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "classic"], help: "full screen 320x200 (NES), wide 16:9, or the Amiga's small window" },
     Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
     Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
@@ -316,6 +321,7 @@ impl Settings {
             protect_townspeople: false,
             walk_ramp: false,
             safe_towns: false,
+            idle_animations: false,
             view: View::Classic,
             map: false,
             ..Settings::default()
@@ -381,6 +387,7 @@ impl Settings {
             "protect_townspeople" => on_off(self.protect_townspeople),
             "walk_ramp" => on_off(self.walk_ramp),
             "safe_towns" => on_off(self.safe_towns),
+            "idle_animations" => on_off(self.idle_animations),
             "view" => match self.view {
                 View::Full => "full",
                 View::Wide => "wide",
@@ -459,6 +466,7 @@ impl Settings {
             "protect_townspeople" => self.protect_townspeople = parse_bool(v)?,
             "walk_ramp" => self.walk_ramp = parse_bool(v)?,
             "safe_towns" => self.safe_towns = parse_bool(v)?,
+            "idle_animations" => self.idle_animations = parse_bool(v)?,
             "view" => {
                 self.view = match v.to_ascii_lowercase().as_str() {
                     "full" => View::Full,

@@ -70,3 +70,11 @@ manual" below).
 
 Not from the NES version: a map opened with M or the controller's Back button that shows where you
 are and where the current quest leads. See [map.md](map.md).
+
+## Remastered extra: idle animations
+
+Not from the NES version: standing innkeepers (wiping a mug) and two
+kinds of townsfolk play the idle frames of their sprite sets, which the
+Amiga leaves unused while they stand. On by default; `idle_animations`
+(section `[game]`) turns it off, and `--classic` turns it off. See
+[npcs.md](npcs.md#animation-code).

@@ -203,6 +203,10 @@ tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--s
 the in-game Settings menu are saved there. `--classic` and `--set` apply to
 one run only.
 
+`idle_animations` (on in Remastered, off in `--classic`) lets standing
+innkeepers and some townsfolk play their idle frames; see
+[docs/npcs.md](docs/npcs.md#animation-code).
+
 **Saved games** live in `~/.local/share/times-of-lore-remake/saves/`:
 `slot-1.sav` … `slot-8.sav`, `quick.sav`, and `inn.sav`, written when you
 take lodging at an inn (talk in an inn). With `save_anywhere = off` (the

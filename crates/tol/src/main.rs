@@ -3110,6 +3110,51 @@ mod tests {
 }
 
 #[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    /// With the real game files (ADF or WHDLoad): the innkeepers and the
+    /// idle townsfolk are standing, have their idle frames, and the
+    /// frames advance over time; other standing people do not.
+    #[test]
+    fn innkeepers_have_idle_frames_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let g = Game::new(world, &Args::default(), Settings::default());
+        assert!(g.settings.idle_animations);
+        assert!(!Settings::classic().idle_animations);
+        let people = &g.people;
+        let inns: Vec<_> = people
+            .list
+            .iter()
+            .filter(|p| p.kind == npcs::INNKEEPER)
+            .collect();
+        assert_eq!(inns.len(), 7);
+        for p in &inns {
+            assert_eq!(p.state, npcs::STANDING, "innkeeper {} stands", p.slot);
+            let (base, n) = people.cell(p);
+            assert_eq!((base, n), (17, 5));
+            let frames: std::collections::BTreeSet<usize> = (0..40)
+                .map(|k| npcs::idle_frame(p, n, k * npcs::IDLE_FRAME_UPDATES).unwrap())
+                .collect();
+            assert_eq!(frames.len(), 5, "innkeeper {} shows all frames", p.slot);
+        }
+        for p in people.list.iter().filter(|p| p.state == npcs::STANDING) {
+            let (_, n) = people.cell(p);
+            let idle = npcs::idle_frame(p, n, 0).is_some();
+            assert_eq!(idle, npcs::IDLE_KINDS.contains(&p.kind), "slot {}", p.slot);
+            if idle {
+                assert!(n >= 3, "slot {} kind {}", p.slot, p.kind);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod map_tests {
     use super::*;
 

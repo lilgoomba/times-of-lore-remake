@@ -976,7 +976,13 @@ impl Game {
     pub(crate) fn draw_person(&self, f: &mut Frame, i: usize, cx: i64, cy: i64) {
         let p = self.people.list[i];
         let (base, n) = self.people.cell(&p);
-        let cell = base + (p.frame as usize % n.max(1));
+        let mut cell = base + (p.frame as usize % n.max(1));
+        if self.settings.idle_animations {
+            let update = self.play_ticks / crate::game::UPDATE_TICKS;
+            if let Some(f) = crate::npcs::idle_frame(&p, n, update) {
+                cell = base + f;
+            }
+        }
         if let Some(s) = self.world.cells.get(cell) {
             let mx = (p.x + 1) * game::TILE_PX + 4 + p.sub.0 as i64;
             let bottom = (p.y + 3) * game::TILE_PX + p.sub.1 as i64;
