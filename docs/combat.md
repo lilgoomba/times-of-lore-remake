@@ -322,6 +322,13 @@ NPC objects (`$33F0`, types 9–11, 12.5 %) share it.
 
 - **Score:** the score goes up by the type's points (`$4172` adds
   them to the ASCII digits).
+
+**No score in `tol` [tol]:** the score is not shown anywhere: the
+status bar shows `HP` and `G` only, and a kill no longer prints "Your
+score is ... points." Internally the points are still counted, because
+in Classic they set the outdoor spawn level (the score ramp above),
+and saves still keep the value so a loaded Classic game keeps its
+level. Saves from before, with a `score` line, load as before.
 - **Body:**
   - A slime vanishes at once.
   - Other monsters become type 16 (cells 65–68: remains, then a

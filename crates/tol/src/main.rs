@@ -58,7 +58,6 @@ OPTIONS:
     --frames <n>          ...for n ticks (50 per second)
     --route <list>        With --screenshot: several walks, e.g. -1,0:60;0,1:20
     --autofight           With --screenshot: face and strike nearby monsters
-    --score <n>           Start with this score (tests the spawn ramp)
     --health <n>          Start with this health (16-99)
     --give <types>        Start carrying these item types (e.g. 6,22)
     --area <n>            Start in teleport area n (2, 3: the dungeons)
@@ -141,7 +140,6 @@ struct Args {
     /// `--map-image FILE`: picture of the illustrated map.
     map_image: Option<PathBuf>,
     autofight: bool,
-    score: Option<u32>,
     health: Option<i32>,
     /// Item types to start with (testing, screenshots).
     give: Vec<u8>,
@@ -171,7 +169,6 @@ impl Args {
             || self.autofight
             || self.free
             || !self.give.is_empty()
-            || self.score.is_some()
             || self.health.is_some()
             || self.screenshot.is_some()
     }
@@ -252,7 +249,10 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 }
             }
             "--autofight" => a.autofight = true,
-            "--score" => a.score = Some(val()?.parse().map_err(|e| format!("--score: {e}"))?),
+            // The score is gone; the old option is accepted and ignored.
+            "--score" => {
+                val()?;
+            }
             "--health" => a.health = Some(val()?.parse().map_err(|e| format!("--health: {e}"))?),
             "--give" => {
                 for t in val()?.split(',').filter(|t| !t.trim().is_empty()) {
@@ -597,7 +597,7 @@ pub(crate) struct Game {
     visited: Vec<String>,
     play_ticks: u64,
     attack: u32,
-    /// Monsters, missiles, health and score (docs/combat.md).
+    /// Monsters, missiles and health (docs/combat.md).
     pub(crate) combat: combat::Combat,
     /// Items in the world and carried (docs/items.md).
     pub(crate) items: items::Items,
@@ -752,9 +752,6 @@ impl Game {
         g.reset_objects();
         for &ty in &args.give {
             g.items.receive(ty);
-        }
-        if let Some(sc) = args.score {
-            g.combat.score = sc.min(999_999);
         }
         if let Some(h) = args.health {
             g.combat
@@ -976,10 +973,6 @@ impl Game {
                 }
                 combat::Event::MonsterKilled(_) => {
                     self.sound(audio::sfx::DEATH);
-                    let m = format!("Your score is {} points.", self.combat.score);
-                    if self.state.message.is_none() {
-                        self.state.say(m);
-                    }
                 }
             }
         }
@@ -1427,12 +1420,7 @@ impl Game {
             if self.collision { "" } else { "  FREE" }
         );
         f.text(2, 1, &hud, [255, 255, 255]);
-        let status = format!(
-            "HP {:2} G{:3} {:06}",
-            self.combat.health(),
-            self.items.gold,
-            self.combat.score
-        );
+        let status = format!("HP {:2} G{:3}", self.combat.health(), self.items.gold);
         let sx = f.w.saturating_sub(status.len() * 8 + 14);
         f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
         f.text(sx, 1, &status, [255, 220, 120]);
@@ -2550,7 +2538,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(a.autofight);
-        assert_eq!((a.score, a.health), (Some(120), Some(40)));
+        assert_eq!(a.health, Some(40));
     }
 
     #[test]

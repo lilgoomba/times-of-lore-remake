@@ -68,13 +68,14 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   spawn inside a town), and a settings file, plus the item, inn and dungeon changes below: all 15
   NES items are in ([docs/nes-qol.md](docs/nes-qol.md)).
 - **Combat** with the Amiga rules decoded from `AM-GAME`: monsters spawn
-  at the edge of the view (more and nastier as the score rises), chase
+  at the edge of the view (in Classic more and nastier as you kill), chase
   you and bump for damage, skeletons and beasts throw missiles, and the
   sword takes one hit point per strike. Health is the candle and the HP
-  counter (standing still heals), kills score points, and death sends you
+  counter (standing still heals), and death sends you
   back to your last save. Remastered (the default) has fewer, weaker
   monsters, no missiles, no score ramp and a warning before you strike a
-  townsperson; `--classic` keeps the Amiga rules. Details:
+  townsperson; `--classic` keeps the Amiga rules. There is no score:
+  the status bar shows only health and gold **[tol]**. Details:
   [docs/combat.md](docs/combat.md).
 - **Items, people and dungeons** read from your own `AM-GAME` at run
   time: items lie in the world and in people's hands; take, drop, use and
@@ -181,7 +182,7 @@ mid-game pauses. See [docs/controller.md](docs/controller.md).
 `tol` opens on the main menu. Any option that places you or runs moves
 (`--load`, `--pos`, `--inside`, `--area`, `--travel`, `--do`, `--walk`,
 `--route`, `--frames`, `--menu`, `--autofight`, `--free`, `--give`,
-`--score`, `--health`, `--screenshot`) starts the game at once instead.
+`--health`, `--screenshot`) starts the game at once instead.
 `--menu title` or `--menu newgame` with `--screenshot` shows the menu;
 `--menu intro:N` shows page N of the new-game intro (0-6 the story, 7
 the hero choice, 8-10 the Knight, Valkyrie and Barbarian pages; without
@@ -195,7 +196,7 @@ tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--s
     [--classic] [--set KEY=VALUE] [--config FILE] [--settings] [--load SLOT]
     [--screenshot FILE [--walk DX,DY --frames N | --route LIST] [--menu PAGE]
                        [--travel TOWN] [--save-to SLOT] [--autofight]]
-    [--score N] [--health N] [--song NAME] [--pad NAME] [--info] [--version]
+    [--health N] [--song NAME] [--pad NAME] [--info] [--version]
 ```
 
 **Settings** live in `~/.config/times-of-lore-remake/settings.ini`
@@ -212,7 +213,7 @@ innkeepers and some townsfolk play their idle frames; see
 take lodging at an inn (talk in an inn). With `save_anywhere = off` (the
 Amiga rule) only the inn saves, and F9 / "Load game" go back to it.
 
-`--score` and `--health` set the start values (to try the spawn ramp);
+`--health` sets the starting health;
 `--autofight` makes the player face and strike nearby monsters during
 `--screenshot` runs.
 
