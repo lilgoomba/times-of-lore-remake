@@ -415,9 +415,11 @@ impl State {
 pub(crate) struct WorldTerrain<'a> {
     world: &'a Overworld,
     state: &'a mut State,
-    /// Centre tiles of monster bodies (3x3), which block the player as
-    /// occupants do in the game's grid (`$44D8`).
+    /// Centre tiles of solid 3x3 bodies (monsters and fighting people).
     bodies: Vec<(i64, i64)>,
+    /// Centre tiles of peaceful placed people (1x1), so seated patrons
+    /// at tables do not spill into adjacent walkways.
+    npc_centres: Vec<(i64, i64)>,
     /// The story memory, for the door code and the locks.
     plot: Option<&'a mut story::Plot>,
 }
@@ -428,6 +430,7 @@ impl Terrain for WorldTerrain<'_> {
             .bodies
             .iter()
             .any(|&(x, y)| (tx - x).abs() <= 1 && (ty - y).abs() <= 1)
+            || self.npc_centres.contains(&(tx, ty))
         {
             return 1;
         }
@@ -511,7 +514,11 @@ impl Terrain for WorldTerrain<'_> {
                     }
                 }
                 let layer = w.placements.entry_layer[piece] as usize;
-                if self.state.inside.map(|s| s.placement) != Some(i) {
+                if self.state.inside.map(|s| s.placement) == Some(i) {
+                    if let Some((_, c)) = self.state.exit.as_mut() {
+                        *c = EXIT_PX;
+                    }
+                } else {
                     self.state.say("You enter.");
                 }
                 self.state.inside = Some(Inside {
@@ -644,7 +651,13 @@ pub(crate) struct Game {
     pub(crate) sfx: Vec<u8>,
     /// Pixels walked since the last footstep.
     step_px: i64,
+    /// Ticks spent pushing against a blocking peaceful NPC; after a brief
+    /// moment (`NPC_PUSH_TICKS`), the player squeezes past so no NPC can
+    /// trap the player in a tight corridor or doorway.
+    npc_push: u8,
 }
+
+const NPC_PUSH_TICKS: u8 = 10;
 
 /// The combat rules for the current settings: Classic keeps the
 /// decoded Amiga rules, Remastered applies NES QoL items 8, 12 and 13.
@@ -684,6 +697,9 @@ impl combat::Ground for MonsterGround<'_> {
         if tx < 0 || ty < 0 || tx * game::TILE_PX >= w as i64 || ty * game::TILE_PX >= h as i64 {
             return false;
         }
+        if self.inside.is_none() && !self.dungeon && self.world.is_roof(tx, ty) {
+            return false;
+        }
         Attr::from_value(self.world.attr_view(tx, ty, self.inside, self.dungeon)) == Attr::Open
     }
 }
@@ -704,6 +720,7 @@ impl Game {
                     world: &world,
                     state: &mut state,
                     bodies: Vec::new(),
+                    npc_centres: Vec::new(),
                     plot: None,
                 },
             )
@@ -748,6 +765,7 @@ impl Game {
             hunger: HUNGER_START,
             sfx: Vec::new(),
             step_px: 0,
+            npc_push: 0,
         };
         g.reset_objects();
         for &ty in &args.give {
@@ -1030,10 +1048,26 @@ impl Game {
             return;
         }
         if now != before.2 {
-            self.state.exit = match self.player.facing {
-                Facing::Up | Facing::Left => Some((self.player.facing, 0)),
-                _ => None,
+            let dir = if let Some(ins) = self.state.inside {
+                let p = &self.world.placements.list[ins.placement];
+                let (w, h) = self.world.piece_size(ins.placement);
+                let (tx, ty) = self.player.tile();
+                let dist_bottom = (p.y as i64 + h as i64 - 1 - ty).abs();
+                let dist_right = (p.x as i64 + w as i64 - 1 - tx).abs();
+                if dist_bottom <= dist_right && before.1 > self.player.y {
+                    Some(Facing::Up)
+                } else if dist_right < dist_bottom && before.0 > self.player.x {
+                    Some(Facing::Left)
+                } else {
+                    match self.player.facing {
+                        Facing::Up | Facing::Left => Some(self.player.facing),
+                        _ => None,
+                    }
+                }
+            } else {
+                None
             };
+            self.state.exit = dir.map(|d| (d, 0));
             return;
         }
         let Some((dir, c)) = self.state.exit.as_mut() else {
@@ -1049,7 +1083,7 @@ impl Game {
                 *c += 1;
             } else {
                 *c -= 1;
-                if *c == 0 {
+                if *c <= 0 {
                     leave = true;
                     break;
                 }
@@ -1155,14 +1189,26 @@ impl Game {
                     self.people
                         .list
                         .iter()
-                        .filter(|p| p.here(b, f))
+                        .filter(|p| p.here(b, f) && p.state == 1)
                         .map(|p| p.centre()),
                 )
                 .collect();
+            let npc_centres: Vec<(i64, i64)> = if self.npc_push >= NPC_PUSH_TICKS {
+                Vec::new()
+            } else {
+                self.people
+                    .list
+                    .iter()
+                    .filter(|p| p.here(b, f) && p.state != 1)
+                    .map(|p| p.centre())
+                    .collect()
+            };
+            let has_npcs = !npc_centres.is_empty();
             let mut t = WorldTerrain {
                 world: &self.world,
                 state: &mut self.state,
                 bodies,
+                npc_centres,
                 plot: self.plot.as_mut(),
             };
             // Magic boots: the player routine runs twice a pass (`$5792`);
@@ -1170,12 +1216,19 @@ impl Game {
             let steps = if self.items.boots { 2 } else { 1 };
             self.player.pace = game::WALK_PACE;
             self.player.ramp = self.settings.walk_ramp && !self.items.boots;
+            let mut moved = false;
             for _ in 0..steps {
-                self.player
+                moved |= self
+                    .player
                     .step_assisted(input, &mut t, self.settings.corner_assist);
                 if t.state.area.is_some() {
                     break;
                 }
+            }
+            if input == Input::default() || moved {
+                self.npc_push = 0;
+            } else if has_npcs {
+                self.npc_push = self.npc_push.saturating_add(1);
             }
         } else {
             self.player.pace = game::WALK_PACE * 2;
@@ -1207,6 +1260,9 @@ impl Game {
                 self.state.say("You leave.");
                 self.plot_exit();
             }
+        }
+        if self.state.inside != view.0 {
+            self.combat.clear_field();
         }
         for out in std::mem::take(&mut self.state.story) {
             self.plot_sync_out(&[]);
@@ -2608,6 +2664,7 @@ mod tests {
                 world: &g.world,
                 state: &mut State::default(),
                 bodies: Vec::new(),
+                npc_centres: Vec::new(),
                 plot: None,
             };
             assert!(Player::fits(tx, ty, &terrain), "{} arrival is open", t.id);
@@ -3783,5 +3840,278 @@ mod map_tests {
         );
         let desert = map::Terrain::Desert.colour();
         assert!(frac(1150, 1050, 1400, 1200, desert) > 0.3, "desert");
+    }
+}
+
+#[cfg(test)]
+mod playtest_fixes_2_tests {
+    use super::*;
+
+    fn amiga_game(settings: Settings) -> Option<Game> {
+        let dir = std::env::var_os("TOL_AMIGA")?;
+        let amiga = tol_amiga::source::AmigaSource::open(Path::new(&dir)).expect("open TOL_AMIGA");
+        let world = Overworld::load(&amiga).expect("load Overworld");
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.title = false;
+        Some(g)
+    }
+
+    #[test]
+    fn quest_compass_does_not_overlap_candle_or_status_bar() {
+        for w in [320usize, 356, 400] {
+            let (cx, cy) = map::quest_compass_centre(w);
+            let compass_x = (cx - 6)..=(cx + 6);
+            let compass_y = (cy - 6)..=(cy + 6);
+            // Status bar occupies y = 0..=8.
+            assert!(
+                *compass_y.start() > 8,
+                "compass overlaps status bar at w={w}"
+            );
+            // Health candle is drawn at x = w - 10, spanning w - 11..=w - 3.
+            let candle_left = w as i64 - 11;
+            assert!(
+                *compass_x.end() < candle_left,
+                "compass right edge {} overlaps candle left {} at w={w}",
+                compass_x.end(),
+                candle_left
+            );
+        }
+    }
+
+    #[test]
+    fn no_serf_or_monster_spawns_on_or_walks_onto_roofs_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Every placement has enclosed roof tiles, and outdoor MonsterGround
+        // + PeopleGround must block all of them.
+        let mg = MonsterGround {
+            world: &g.world,
+            inside: None,
+            dungeon: false,
+        };
+        let pg = play::PeopleGround {
+            world: &g.world,
+            view: (-1, 3),
+            player: (0, 0),
+        };
+        let mut roof_tiles = 0usize;
+        for pl in &g.world.placements.list {
+            let (w, h) = g.world.piece_size(pl.slot);
+            for ly in 0..h {
+                for lx in 0..w {
+                    let (tx, ty) = ((pl.x + lx) as i64, (pl.y + ly) as i64);
+                    if g.world.is_roof(tx, ty) {
+                        roof_tiles += 1;
+                        assert!(
+                            !combat::Ground::open(&mg, tx, ty),
+                            "MonsterGround open on roof ({tx},{ty}) in placement {}",
+                            pl.slot
+                        );
+                        let outdoor_person = npcs::Person {
+                            slot: 0,
+                            x: tx,
+                            y: ty,
+                            home: (tx, ty),
+                            kind: 2,
+                            dir: 0,
+                            layer: 3,
+                            building: -1,
+                            gone: false,
+                            frame: 0,
+                            state: npcs::WANDERING,
+                            pc: 0,
+                            target: None,
+                            steps: 8,
+                            sub: (0, 0),
+                            flash: 0,
+                        };
+                        assert_ne!(
+                            npcs::Ground::attr(&pg, &outdoor_person, tx, ty),
+                            0,
+                            "PeopleGround open on roof ({tx},{ty})"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(roof_tiles > 5000, "expected thousands of roof tiles");
+
+        // Run the outdoor spawner in Ganestor (near building 36) for many
+        // ticks and verify no spawned monster or townsfolk ever stands on a
+        // building roof tile.
+        g.state.inside = None;
+        g.player.x = 1832 * game::TILE_PX + 4;
+        g.player.y = 1430 * game::TILE_PX + 4;
+        for _ in 0..600 {
+            g.tick(Input::default());
+            for m in g.combat.monsters.iter().flatten() {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        assert!(
+                            !g.world.is_roof(m.x + dx, m.y + dy),
+                            "monster/serf kind {} on roof at ({},{})",
+                            m.kind,
+                            m.x + dx,
+                            m.y + dy
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn building_doors_enter_and_exit_smoothly_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Test Ganestor Inn (placement 35, south door at lx=7..=10, ly=31):
+        // 1) Enter on the right half (lx=9) where layer 1 has a wall at lx=10;
+        //    corner assist + mixed threshold slide should pull us cleanly in.
+        let p35 = &g.world.placements.list[35];
+        let (bx, by) = (p35.x as i64, p35.y as i64);
+        g.state.inside = None;
+        g.state.exit = None;
+        g.player.x = (bx + 9) * game::TILE_PX + 4;
+        g.player.y = (by + 33) * game::TILE_PX + 4;
+        for _ in 0..80 {
+            g.tick(Input { dx: 0, dy: -1 });
+        }
+        assert_eq!(
+            g.state.inside.map(|i| i.placement),
+            Some(35),
+            "should enter building 36 from right half of 4-tile door"
+        );
+        assert!(
+            g.player.tile().1 <= by + 27,
+            "should walk smoothly into the inn room, stuck at {:?}",
+            g.player.tile()
+        );
+        // Walk back out through the south exit.
+        for _ in 0..100 {
+            g.tick(Input { dx: 0, dy: 1 });
+            if g.state.inside.is_none() {
+                break;
+            }
+        }
+        assert!(g.state.inside.is_none(), "should exit building 36 cleanly");
+
+        // 2) Enter diagonally Up-Left into south-facing door: exit direction
+        //    must still track Up (not Left), so walking right inside does not
+        //    prematurely kick the player out.
+        g.state.inside = None;
+        g.state.exit = None;
+        g.player.x = (bx + 9) * game::TILE_PX + 4;
+        g.player.y = (by + 33) * game::TILE_PX + 4;
+        for _ in 0..25 {
+            g.tick(Input { dx: -1, dy: -1 });
+            if g.state.inside.is_some() {
+                break;
+            }
+        }
+        assert_eq!(g.state.inside.map(|i| i.placement), Some(35));
+        assert_eq!(
+            g.state.exit.map(|(d, _)| d),
+            Some(Facing::Up),
+            "diagonal entry into south door must track Facing::Up"
+        );
+
+        // 3) East-facing door (placement 3, Piece 8, door at lx=31, ly=23..=26):
+        //    enter at bottom half (ly=25) and exit smoothly.
+        let p3 = &g.world.placements.list[3];
+        let (ex, ey) = (p3.x as i64, p3.y as i64);
+        g.state.inside = None;
+        g.state.exit = None;
+        g.player.x = (ex + 33) * game::TILE_PX + 4;
+        g.player.y = (ey + 25) * game::TILE_PX + 4;
+        for _ in 0..80 {
+            g.tick(Input { dx: -1, dy: 0 });
+        }
+        assert_eq!(g.state.inside.map(|i| i.placement), Some(3));
+        assert!(
+            g.player.tile().0 <= ex + 27,
+            "should walk smoothly into east-facing building, stuck at {:?}",
+            g.player.tile()
+        );
+        for _ in 0..100 {
+            g.tick(Input { dx: 1, dy: 0 });
+            if g.state.inside.is_none() {
+                break;
+            }
+        }
+        assert!(
+            g.state.inside.is_none(),
+            "should exit east-facing building cleanly"
+        );
+    }
+
+    #[test]
+    fn player_not_stuck_after_talking_to_seated_barton_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Exact user bug spot: building 36 (placement 35, Ganestor inn),
+        // tile (1840, 1402), after Barton (slot 23) has sat down at Place(13)
+        // (1837, 1404) on the south bench beside Serf 32 at (1835, 1400).
+        g.state.inside = Some(Inside {
+            placement: 35,
+            layer: 1,
+        });
+        g.player.x = 1840 * game::TILE_PX + 4;
+        g.player.y = 1402 * game::TILE_PX + 4;
+        // Seat Barton at Place(13) in building 36, floor 2 (piece layer 1).
+        if let Some(barton) = g.people.list.get_mut(23) {
+            barton.x = 1837;
+            barton.y = 1404;
+            barton.building = 36;
+            barton.layer = 2;
+            barton.state = npcs::STANDING;
+            barton.kind = 7;
+        }
+        // Talk to Barton via the game's Talk action, then close the talk menu.
+        g.start_talk(23);
+        assert!(
+            g.state
+                .dialogue
+                .as_ref()
+                .map(|(s, _)| s.as_str())
+                .unwrap_or("")
+                .contains("Barton"),
+            "expected Barton greeting, got {:?}",
+            g.state.dialogue
+        );
+        g.menu.close();
+        // Walk SOUTH out of the 3-tile corridor (x=1839..=1841) past Barton.
+        for _ in 0..80 {
+            g.tick(Input { dx: 0, dy: 1 });
+        }
+        assert!(
+            g.player.tile().1 >= 1408,
+            "player stuck after talking to seated Barton: ended at {:?}",
+            g.player.tile()
+        );
+
+        // Even if a peaceful NPC stands directly in the middle of the narrow
+        // 3-tile corridor (centre at 1840, 1405), holding SOUTH squeezes past.
+        g.player.x = 1840 * game::TILE_PX + 4;
+        g.player.y = 1402 * game::TILE_PX + 4;
+        if let Some(barton) = g.people.list.get_mut(23) {
+            barton.x = 1839;
+            barton.y = 1404;
+        }
+        for _ in 0..80 {
+            g.tick(Input { dx: 0, dy: 1 });
+        }
+        assert!(
+            g.player.tile().1 >= 1408,
+            "player should squeeze past blocking peaceful NPC: ended at {:?}",
+            g.player.tile()
+        );
     }
 }

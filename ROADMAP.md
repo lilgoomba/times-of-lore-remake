@@ -114,3 +114,13 @@ Each step is checked against the Amiga original running in an emulator.
   views of buildings and dungeons, and an optional explored-only reveal
   saved with the game
 - [ ] **6. Remastered extras**: filters
+
+## Future ideas
+
+- [ ] **Anti-aliasing / smooth upscale filter**: optional smooth upscaling
+  filter alongside nearest-neighbour pixel scaling
+- [ ] **Optional 2x expanded view area**: show double the visible map
+  tiles on screen (updating monster spawn/despawn ranges, culling and HUD
+  layout as needed)
+- [ ] **Improved health candle art**: richer candle sprite and flame
+  rendering

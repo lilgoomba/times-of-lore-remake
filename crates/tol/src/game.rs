@@ -90,13 +90,25 @@ pub struct Player {
 }
 
 /// The attribute shared by the three tiles at (tx, ty) + k * (sx, sy),
-/// k = -1..=1, ignoring bit 3; `None` if they differ (the game then
-/// blocks the move).
+/// k = -1..=1, ignoring bit 3. When all three match, returns that
+/// attribute; when they mix open ground with doorway/exit tiles (no
+/// blocked tile, e.g. sliding sideways across a doorway threshold),
+/// returns `Some(0)` so doorway alignment does not snag.
 fn row_attr(t: &impl Terrain, tx: i64, ty: i64, sx: i64, sy: i64) -> Option<u8> {
-    let v: Vec<u8> = (-1..=1)
-        .map(|k| t.attr(tx + k * sx, ty + k * sy) & !0x08)
-        .collect();
-    (v[0] == v[1] && v[1] == v[2]).then_some(v[1])
+    let v = [
+        t.attr(tx - sx, ty - sy) & !0x08,
+        t.attr(tx, ty) & !0x08,
+        t.attr(tx + sx, ty + sy) & !0x08,
+    ];
+    if v[0] == v[1] && v[1] == v[2] {
+        return Some(v[1]);
+    }
+    if v.iter()
+        .all(|&a| matches!(Attr::from_value(a), Attr::Open | Attr::Door | Attr::Exit))
+    {
+        return Some(0);
+    }
+    None
 }
 
 impl Player {
@@ -430,6 +442,34 @@ mod tests {
         }
         assert!(m.doors > 0);
         assert_eq!(p.tile().0, 18);
+    }
+
+    #[test]
+    fn sideways_slide_across_exit_threshold_does_not_snag() {
+        // A 3-tile exit mat (row 5, cols 4..=6) inside a wall: standing at
+        // (5, 6) with the top edge touching row 5 (Exit) and rows 6..7 Open
+        // must still allow sliding sideways across the threshold.
+        struct Threshold;
+        impl Terrain for Threshold {
+            fn attr(&self, tx: i64, ty: i64) -> u8 {
+                if ty == 5 && (4..=6).contains(&tx) {
+                    5 // Attr::Exit
+                } else if ty == 5 {
+                    1 // wall
+                } else {
+                    0
+                }
+            }
+            fn trigger(&mut self, _: Attr, _: i64, _: i64) -> bool {
+                true
+            }
+        }
+        let mut p = Player::new(6 * TILE_PX + 4, 6 * TILE_PX + 4);
+        let mut m = Threshold;
+        for _ in 0..8 {
+            p.step_assisted(Input { dx: -1, dy: 0 }, &mut m, true);
+        }
+        assert_eq!(p.tile().0, 5, "should slide left across exit threshold");
     }
 
     #[test]

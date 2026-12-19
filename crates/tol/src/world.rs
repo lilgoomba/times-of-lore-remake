@@ -127,6 +127,10 @@ pub struct Overworld {
     /// The decompressed `AM-GAME` (the story code runs on a copy).
     pub prog: Vec<u8>,
     pieces: Vec<MapPiece>,
+    /// For each piece, whether each tile on layer 0 lies inside the
+    /// building's enclosed roof footprint (not reachable from the piece's
+    /// outer border via open tiles).
+    piece_roof: Vec<Vec<bool>>,
     /// Block table: 16 tile indices per 4x4-tile block.
     blocks: Vec<[u8; 16]>,
     /// Buildings and dungeons placed on the world (from `AM-GAME`).
@@ -286,6 +290,11 @@ impl Overworld {
                 (0, Vec::new())
             }
         };
+        let attr_out = tile_attributes(&alldata)?;
+        let piece_roof = pieces
+            .iter()
+            .map(|pc| compute_piece_roof(pc, &blocks, &attr_out))
+            .collect();
         Ok(Overworld {
             overview: std::cell::OnceCell::new(),
             intro,
@@ -301,10 +310,11 @@ impl Overworld {
             icons,
             tiles_a: rgb_tiles(&tiles.a),
             tiles_b: rgb_tiles(&tiles.b),
-            attr_out: tile_attributes(&alldata)?,
+            attr_out,
             attr_in: interior_tile_attributes(&alldata)?,
             alldata,
             prog,
+            piece_roof,
             pieces,
             blocks,
             placements,
@@ -364,6 +374,25 @@ impl Overworld {
             .get(i)
             .and_then(|p| self.piece(p))
             .map_or((0, 0), |pc| (pc.width * 4, pc.height * 4))
+    }
+
+    /// Whether outdoor tile `(tx, ty)` lies inside a building's enclosed
+    /// layer-0 roof footprint (so outdoor serfs and monsters must not
+    /// spawn on or walk onto it even though its roof tiles use `Attr::Open`).
+    pub fn is_roof(&self, tx: i64, ty: i64) -> bool {
+        let Some(i) = self.placement_at(tx, ty) else {
+            return false;
+        };
+        let p = &self.placements.list[i];
+        let Some(pc) = self.piece(p) else {
+            return false;
+        };
+        let Some(roof) = self.piece_roof.get(p.piece) else {
+            return false;
+        };
+        let (lx, ly) = (tx as usize - p.x, ty as usize - p.y);
+        let w = pc.width * 4;
+        roof.get(ly * w + lx).copied().unwrap_or(false)
     }
 
     /// Placement (index into `placements.list`) covering tile (tx, ty).
@@ -573,4 +602,51 @@ impl Overworld {
             }
         }
     }
+}
+
+/// Flood-fills layer 0 of a map piece from its outer border through
+/// outdoor-open tiles (`attr_out & !8 == 0`); any tile not reached is
+/// inside the building's wall/roof footprint.
+fn compute_piece_roof(pc: &MapPiece, blocks: &[[u8; 16]], attr_out: &[u8; 256]) -> Vec<bool> {
+    let (w, h) = (pc.width * 4, pc.height * 4);
+    let mut outside = vec![false; w * h];
+    let Some(layer0) = pc.layers.first() else {
+        return outside;
+    };
+    let is_open = |lx: usize, ly: usize| {
+        let b = layer0[(ly / 4) * pc.width + lx / 4] as usize;
+        let t = blocks.get(b).map_or(0, |blk| blk[(ly % 4) * 4 + lx % 4]);
+        (attr_out[t as usize] & !0x08) == 0
+    };
+    let mut q = std::collections::VecDeque::new();
+    for lx in 0..w {
+        for &ly in &[0, h.saturating_sub(1)] {
+            if is_open(lx, ly) && !outside[ly * w + lx] {
+                outside[ly * w + lx] = true;
+                q.push_back((lx, ly));
+            }
+        }
+    }
+    for ly in 0..h {
+        for &lx in &[0, w.saturating_sub(1)] {
+            if is_open(lx, ly) && !outside[ly * w + lx] {
+                outside[ly * w + lx] = true;
+                q.push_back((lx, ly));
+            }
+        }
+    }
+    while let Some((x, y)) = q.pop_front() {
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < w && ny < h && !outside[ny * w + nx] && is_open(nx, ny) {
+                outside[ny * w + nx] = true;
+                q.push_back((nx, ny));
+            }
+        }
+    }
+    outside.into_iter().map(|out| !out).collect()
 }

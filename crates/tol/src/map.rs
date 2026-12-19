@@ -1753,6 +1753,13 @@ pub fn key_list(list: &str) -> Vec<sdl2::keyboard::Keycode> {
         .collect()
 }
 
+/// Centre of the quest compass HUD widget (radius 6), placed to the left
+/// of the health candle (`x = w - 10`, spanning `w - 11..=w - 3`) and
+/// below the 9-pixel status bar so it never overlaps either.
+pub(crate) fn quest_compass_centre(w: usize) -> (i64, i64) {
+    (w as i64 - 22, 18)
+}
+
 impl Game {
     /// The optional compass on the play screen: a small arrow at the
     /// right edge pointing toward the current objective.
@@ -1774,7 +1781,7 @@ impl Game {
         };
         let (dx, dy) = (goal.0 - from.0, goal.1 - from.1);
         let len = ((dx * dx + dy * dy) as f64).sqrt();
-        let (cx, cy) = (f.w as i64 - 9, 17);
+        let (cx, cy) = quest_compass_centre(f.w);
         for dy2 in -6..=6i64 {
             for dx2 in -6..=6i64 {
                 if dx2 * dx2 + dy2 * dy2 <= 36 {

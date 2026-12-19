@@ -647,6 +647,7 @@ impl Game {
                 world: &self.world,
                 state: &mut outdoors,
                 bodies: Vec::new(),
+                npc_centres: Vec::new(),
                 plot: None,
             },
         );

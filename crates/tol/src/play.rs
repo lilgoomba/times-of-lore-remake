@@ -541,6 +541,7 @@ impl Game {
                 world: &self.world,
                 state: &mut self.state.clone(),
                 bodies: Vec::new(),
+                npc_centres: Vec::new(),
                 plot: None,
             };
             if !Player::fits(tx + dx, ty + dy, &t) {
@@ -559,7 +560,7 @@ impl Game {
 
     /// Start talking: the greeting, or else the person's question
     /// (`$1B54`).
-    fn start_talk(&mut self, slot: usize) {
+    pub(crate) fn start_talk(&mut self, slot: usize) {
         if slot == 0x3B || slot == 0x3C {
             self.prince_visited = true;
         }
@@ -1191,6 +1192,9 @@ impl crate::npcs::Ground for PeopleGround<'_> {
                 placement: i,
                 layer: ((p.layer ^ 3).max(0) as usize).min(w.layers(i).saturating_sub(1)),
             });
+        if inside.is_none() && w.is_roof(x, y) {
+            return 1;
+        }
         w.attr_view(x, y, inside, false)
     }
     fn building(&self, x: i64, y: i64) -> Option<(i16, i16)> {

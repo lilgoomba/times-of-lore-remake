@@ -162,6 +162,7 @@ impl Game {
                 world: &self.world,
                 state: &mut crate::State::default(),
                 bodies: Vec::new(),
+                npc_centres: Vec::new(),
                 plot: None,
             },
         )
