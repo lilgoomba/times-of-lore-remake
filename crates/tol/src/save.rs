@@ -175,7 +175,7 @@ impl SaveGame {
                         .split(',')
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(String::from)
+                        .map(|s| crate::travel::canonical_id(s).to_string())
                         .collect()
                 }
                 "play_ticks" => g.play_ticks = num(k, v)?.max(0) as u64,
@@ -369,5 +369,18 @@ mod tests {
         let o = SaveGame::from_text(old).unwrap();
         assert_eq!(o.explored, "");
         assert!(!o.prince);
+    }
+    #[test]
+    fn old_canestor_visited_id_loads_as_ganestor() {
+        let g = SaveGame::from_text("tol-save 1\nvisited = eralan,canestor,lone-inn\n").unwrap();
+        assert_eq!(g.visited, ["eralan", "ganestor", "lone-inn"]);
+        assert_eq!(
+            crate::travel::town("canestor").map(|t| t.name),
+            Some("Ganestor")
+        );
+        assert_eq!(
+            crate::travel::town("ganestor").map(|t| t.name),
+            Some("Ganestor")
+        );
     }
 }

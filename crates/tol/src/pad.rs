@@ -199,6 +199,61 @@ impl Bindings {
         self.list.iter().find(|l| l.1.contains(&b)).map(|l| l.0)
     }
 
+    /// After loading a settings file: an action the file does not set
+    /// keeps its default button, but an older file may have given that
+    /// button to another action (files from before `pad_map` existed
+    /// have `pad_inventory = back`, and the map is on Back by default).
+    /// Such a default would be a silent duplicate, and the action listed
+    /// first would win. So the unset action gives the button up: the map
+    /// moves to RT if nothing else has it, and any other action, or the
+    /// map when RT is taken too, is left unbound.
+    pub fn resolve_defaults(&mut self, given: &[Action], warnings: &mut Vec<String>) {
+        for &(a, key, _) in ACTIONS {
+            if given.contains(&a) {
+                continue;
+            }
+            let taken = |l: &[(Action, Vec<Button>)], b: Button| {
+                l.iter().any(|x| x.0 != a && x.1.contains(&b))
+            };
+            let mine = self.get(a).to_vec();
+            if !mine.iter().any(|&b| taken(&self.list, b)) {
+                continue;
+            }
+            let mut kept: Vec<Button> = mine
+                .iter()
+                .copied()
+                .filter(|&b| !taken(&self.list, b))
+                .collect();
+            if kept.is_empty()
+                && a == Action::Map
+                && !self
+                    .list
+                    .iter()
+                    .any(|x| x.1.contains(&Button::RightTrigger))
+            {
+                kept.push(Button::RightTrigger);
+            }
+            let other = self
+                .list
+                .iter()
+                .find(|x| x.0 != a && mine.iter().any(|b| x.1.contains(b)))
+                .map(|x| x.0);
+            let name = |x: Action| ACTIONS.iter().find(|e| e.0 == x).map_or("", |e| e.1);
+            warnings.push(format!(
+                "{key} is not set, and its default button is used by {}; {key} = {}",
+                other.map_or("another action", name),
+                if kept.is_empty() {
+                    "none".to_string()
+                } else {
+                    kept.iter().map(|b| b.name()).collect::<Vec<_>>().join(",")
+                }
+            ));
+            if let Some(l) = self.list.iter_mut().find(|l| l.0 == a) {
+                l.1 = kept;
+            }
+        }
+    }
+
     /// Binds `b` to `a` alone (the rebind screen). If another action had
     /// `b`, it loses it, and gets `a`'s old first button if it is left
     /// with none (the two swap), so nothing becomes unreachable.

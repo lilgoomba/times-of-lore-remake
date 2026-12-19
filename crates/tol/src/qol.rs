@@ -11,7 +11,7 @@ use crate::travel::{self, TOWNS};
 use crate::world::Inside;
 use crate::{audio, Game, WorldTerrain};
 
-/// The building piece type of inns (Eralan's inn and the lone inn).
+/// The building piece type of inns (Eralan's inn and the Last Hope Inn).
 const INN_PIECE: usize = 1;
 
 pub fn parse_slot(s: &str) -> Result<Slot, String> {

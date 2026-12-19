@@ -36,7 +36,7 @@ Settings (`settings.ini`, section `[map]`, also in Settings in the game):
   overview from the tiles.
 - `map_image` = path of a picture of the illustrated map (optional).
 - `map_labels` = on | off (default off): the added Tower, Temple,
-  Prison and dungeon labels on the illustrated map.
+  Shadowpeak (the prison) and dungeon labels on the illustrated map.
 - `quest_compass` = on | off (default off): a small arrow at the right
   edge of the play screen pointing toward the current objective.
 
@@ -70,8 +70,9 @@ the map) is chosen.
 
 Three zoom levels: the whole world, 4 tiles per pixel and 2 tiles per
 pixel, the closer ones centred on you. The white marker is you; its
-spike points the way you face, and it blinks. Towns, the lone inn, the
-tower, the temple, the prison and both dungeon entrances are labelled.
+spike points the way you face, and it blinks. Towns, the Last Hope Inn, the
+tower, the temple, Shadowpeak (the prison) and both dungeon entrances
+are labelled.
 The pink cross is the current quest; if it is off screen at the current
 zoom, a pink arrow at the edge of the map points to it.
 
@@ -104,8 +105,8 @@ the Eralan inn". When nothing is left it says the quest is complete.
 | Before talking to the Prior | the Prior (Eralan inn) |
 | Task accepted, still in the inn | the orc chieftain |
 | Urn not yet given to the Prior | chieftain; the Urn where he fell; the Prior once you carry it |
-| Tablet not yet given to the Regent | the Tablet in Canestor's keep; the Regent once you carry it |
-| Confession | the Black Asp; the Warden of Canestor once you carry it |
+| Tablet not yet given to the Regent | the Tablet in Ganestor's keep; the Regent once you carry it |
+| Confession | the Black Asp; the Warden of Ganestor once you carry it |
 | The spy and the Note | the spy; the Note; the Warden |
 | Prison | the prison guards, the prison, then the Prince |
 | Lyche | the Friar in Rhyder (Holy Water); the Lyche in the lower maze |
@@ -165,8 +166,8 @@ then. The choice is for this session; `map_style` sets the start.
 **Alignment:** the illustration is hand-drawn and not to scale, so the
 markers are placed with a thin-plate spline: an affine mapping plus a
 smooth correction through landmarks that exist in both the world and
-the picture (Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the
-Temple of Valwyn, the tower in the Dark Forest and the lone inn). The
+the picture (Eralan, Lankwell, Rhyder, Treela, Hampton, Ganestor, the
+Temple of Angor, the tower in the Dark Forest and the Last Hope Inn). The
 landmarks are plain numbers in `crates/tol/src/mapart.rs`
 (`SCAN_LANDMARKS` for scans of the paper map, `WHD_LANDMARKS` for the
 WHDLoad picture, which is cropped a little differently). Which set is
@@ -192,10 +193,10 @@ as before; the overworld view opened from inside marks the building or
 entrance on the illustration.
 
 **Labels:** the illustration already names the towns and the Temple of
-Valwyn, so on it the generated town names and the added "Tower",
-"Temple", "Prison", "W dungeon" and "E dungeon" labels are hidden by
+Angor, so on it the generated town names and the added "Tower",
+"Temple", "Shadowpeak", "W dungeon" and "E dungeon" labels are hidden by
 default (they would cover the art). `map_labels = on` (section `[map]`)
-shows the Tower, Temple, Prison and dungeon labels again. The player
+shows the Tower, Temple, Shadowpeak and dungeon labels again. The player
 and quest markers are always drawn.
 
 **Checking the alignment:** `--do map,mapout,mapcheck` draws the

@@ -51,14 +51,15 @@ pub const TOWNS: &[Town] = &[
         arrive_at: 33,
     },
     Town {
-        id: "canestor",
-        name: "Canestor",
+        // "canestor" was the id in earlier versions (saves, --travel).
+        id: "ganestor",
+        name: "Ganestor",
         slots: &[16, 17, 18, 35, 36, 42],
         arrive_at: 36,
     },
     Town {
         id: "lone-inn",
-        name: "The lone inn",
+        name: "Last Hope Inn",
         slots: &[28],
         arrive_at: 28,
     },
@@ -68,7 +69,17 @@ pub const TOWNS: &[Town] = &[
 const MARGIN: i64 = 24;
 
 pub fn town(id: &str) -> Option<&'static Town> {
+    let id = canonical_id(id);
     TOWNS.iter().find(|t| t.id == id)
+}
+
+/// Older ids that still mean the same town: "canestor" was the id of
+/// Ganestor before the name was corrected.
+pub fn canonical_id(id: &str) -> &str {
+    match id {
+        "canestor" => "ganestor",
+        other => other,
+    }
 }
 
 fn index_of_slot(w: &Overworld, slot: usize) -> Option<usize> {

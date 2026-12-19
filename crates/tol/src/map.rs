@@ -270,7 +270,7 @@ impl Game {
                 );
             }
             return obj(
-                "See the Regent at Eralan castle, then find the Tablet in Canestor's keep",
+                "See the Regent at Eralan castle, then find the Tablet in Ganestor's keep",
                 Target::Item(tol_amiga::story::TABLET),
             );
         }
@@ -278,7 +278,7 @@ impl Game {
         if plot.m.var16(adf::CONFESSED) == 0 && !given_to(tol_amiga::story::CONFESSION, WARDEN) {
             if held(tol_amiga::story::CONFESSION) {
                 return obj(
-                    "Give the Black Asp's Confession to the Warden of Canestor",
+                    "Give the Black Asp's Confession to the Warden of Ganestor",
                     Target::Person(WARDEN),
                 );
             }
@@ -302,7 +302,7 @@ impl Game {
                 return obj("Defeat the unmasked spy", Target::Person(SPY));
             }
             return obj(
-                "Follow the spy in Canestor and ask him about spying after 11",
+                "Follow the spy in Ganestor and ask him about spying after 11",
                 Target::Person(SPY),
             );
         }
@@ -1278,7 +1278,7 @@ impl Game {
                     labels.push((t, "Temple"));
                 }
                 if let Some(t) = self.target_tile(Target::Building(PRISON_SLOT)) {
-                    labels.push((t, "Prison"));
+                    labels.push((t, "Shadowpeak"));
                 }
                 labels.push((DUNGEON_WEST, "W dungeon"));
                 labels.push((DUNGEON_EAST, "E dungeon"));

@@ -40,7 +40,7 @@ manual" below).
 | 12 | Fewer, less lethal monsters, and none throw missiles (the original manual's skeletons hurl daggers). | [HonestGamers](http://www.honestgamers.com/8572/nes/times-of-lore/review.html), Original manual | one source |
 | 13 | Monster numbers and strength don't rise with your score. On the computers, killing raises the score, which brings more and harder enemies. | [TheAlmightyGuru](https://thealmightyguru.com/Wiki/index.php?title=Times_of_Lore) ("in most ports") | unconfirmed |
 | 14 | Dungeon pressure-plate traps are milder. | [HonestGamers](http://www.honestgamers.com/8572/nes/times-of-lore/review.html) | one source |
-| 15 | Teleport between main locations (modern version) | `fast_travel` (visited) | **Done.** Pause > Fast travel goes to any town already visited (a town is unlocked by walking into it): Eralan, Lankwell, Rhyder, Treela, Hampton, Canestor, the lone inn. `all` unlocks every town; `off` is the Amiga game. The green scroll (an item, 2 uses) opens the same page with every town, as on the Amiga. |
+| 15 | Teleport between main locations (modern version) | `fast_travel` (visited) | **Done.** Pause > Fast travel goes to any town already visited (a town is unlocked by walking into it): Eralan, Lankwell, Rhyder, Treela, Hampton, Ganestor, the Last Hope Inn. `all` unlocks every town; `off` is the Amiga game. The green scroll (an item, 2 uses) opens the same page with every town, as on the Amiga. |
 
 ## Not improvements, or the same on the computers
 

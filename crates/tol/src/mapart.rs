@@ -244,6 +244,15 @@ fn find_ci(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 /// parent and grandparent (a WHDLoad install keeps `Map` above `data`),
 /// then the remake's data and config folders.
 pub fn search_dirs(amiga: Option<&Path>) -> Vec<PathBuf> {
+    let own: Vec<PathBuf> = [crate::settings::data_dir(), crate::settings::config_dir()]
+        .into_iter()
+        .flatten()
+        .collect();
+    search_dirs_in(amiga, &own)
+}
+
+/// [`search_dirs`] with the remake's own folders given.
+fn search_dirs_in(amiga: Option<&Path>, own: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(p) = amiga {
         let base = if p.is_dir() {
@@ -260,10 +269,7 @@ pub fn search_dirs(amiga: Option<&Path>) -> Vec<PathBuf> {
             d = cur.parent().map(Path::to_path_buf);
         }
     }
-    for d in [crate::settings::data_dir(), crate::settings::config_dir()]
-        .into_iter()
-        .flatten()
-    {
+    for d in own.iter().cloned() {
         if !dirs.contains(&d) {
             dirs.push(d);
         }
@@ -394,19 +400,17 @@ mod tests {
         let config = dir.join("xdg-config");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        std::env::set_var("XDG_DATA_HOME", &data);
-        std::env::set_var("XDG_CONFIG_HOME", &config);
         // Nothing: no art.
-        let (a, _) = find_in(None, Some(&game), &[]);
+        let (a, _) = find_in(None, Some(&game), &[data.clone(), config.clone()]);
         assert!(a.is_none());
         // A user image next to the game files that cannot be read is reported.
         let img = dir.join("TimesOfLore/map.png");
         std::fs::write(&img, b"not really").unwrap();
-        let (_, notes) = find_in(None, Some(&game), &[]);
+        let (_, notes) = find_in(None, Some(&game), &[data.clone(), config.clone()]);
         assert_eq!(notes.len(), 1, "unreadable image reported");
         // The WHD Map picture above the data folder is used if no user image can be.
         std::fs::write(dir.join("TimesOfLore/Map"), ilbm_2x2()).unwrap();
-        let (a, _) = find_in(None, Some(&game), &[]);
+        let (a, _) = find_in(None, Some(&game), &[data.clone(), config.clone()]);
         assert!(a.is_none(), "2x2 ILBM is not the 640x400 map");
         // An explicit path that cannot be read: none (generated map).
         let (a, _) = find_in(Some(&img), Some(&game), &[]);
@@ -424,24 +428,23 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         let data = dir.join("xdg-data");
         std::fs::create_dir_all(&data).unwrap();
-        std::env::set_var("XDG_DATA_HOME", &data);
-        std::env::set_var("XDG_CONFIG_HOME", dir.join("xdg-config"));
         // A stand-in for the WHDLoad Map picture: a 64x40 PNG (8:5).
         let whd_png: &[u8] = &WHD_PNG;
         std::fs::write(dir.join("TimesOfLore/Map"), whd_png).unwrap();
-        let (a, n) = find(None, Some(&game));
+        let own = [data.join("times-of-lore-remake")];
+        let (a, n) = find_in(None, Some(&game), &own);
         let a = a.unwrap_or_else(|| panic!("WHD-shaped picture: {n:?}"));
         assert_eq!(a.kind, Kind::Whd);
         // The player's own picture in the data folder wins over it.
         let user = data.join("times-of-lore-remake");
         std::fs::create_dir_all(&user).unwrap();
         std::fs::write(user.join("map.jpg"), SCAN_PNG).unwrap();
-        let (a, _) = find(None, Some(&game));
+        let (a, _) = find_in(None, Some(&game), &own);
         let a = a.expect("user picture");
         assert_eq!(a.path, user.join("map.jpg"));
         assert_eq!(a.kind, Kind::Scan);
         // An explicit path wins over both.
-        let (a, _) = find(Some(&dir.join("TimesOfLore/Map")), Some(&game));
+        let (a, _) = find_in(Some(&dir.join("TimesOfLore/Map")), Some(&game), &own);
         assert_eq!(a.unwrap().kind, Kind::Whd);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -477,14 +480,39 @@ mod tests {
         assert_eq!(Kind::detect(&pic(1100, 775)), Kind::Scan);
     }
 
+    /// The remake's own folders, given directly instead of through
+    /// `XDG_DATA_HOME` / `XDG_CONFIG_HOME`, so tests running in parallel
+    /// cannot change each other's folders. Otherwise the same as
+    /// [`find`].
     fn find_in(
         explicit: Option<&Path>,
         amiga: Option<&Path>,
-        _: &[u8],
+        own: &[std::path::PathBuf],
     ) -> (Option<Art>, Vec<String>) {
-        find(explicit, amiga)
+        let mut notes = Vec::new();
+        if let Some(p) = explicit {
+            let a = try_file(p, &mut notes);
+            return (a, notes);
+        }
+        let dirs = search_dirs_in(amiga, own);
+        for d in &dirs {
+            if let Some(p) = find_ci(d, &IMAGE_NAMES) {
+                if let Some(a) = try_file(&p, &mut notes) {
+                    return (Some(a), notes);
+                }
+            }
+        }
+        for d in &dirs {
+            if let Some(p) = find_ci(d, &["Map"]) {
+                if let Some(a) = try_file(&p, &mut notes) {
+                    if a.kind == Kind::Whd {
+                        return (Some(a), notes);
+                    }
+                }
+            }
+        }
+        (None, notes)
     }
-
     #[test]
     fn warp_inverse_round_trips() {
         for (lm, w, h) in [
@@ -594,10 +622,10 @@ pub const SCAN_LANDMARKS: &[Landmark] = &[
     (1216.0, 160.0, 0.6060, 0.0825),  // Rhyder
     (1376.0, 672.0, 0.6491, 0.4030),  // Treela
     (1512.0, 912.0, 0.7762, 0.5770),  // Hampton
-    (1872.0, 1408.0, 0.9192, 0.8962), // Canestor
-    (1880.0, 352.0, 0.8625, 0.2437),  // Temple of Valwyn
+    (1872.0, 1408.0, 0.9192, 0.8962), // Ganestor
+    (1880.0, 352.0, 0.8625, 0.2437),  // Temple of Angor
     (1112.0, 344.0, 0.4163, 0.1515),  // the tower in the Dark Forest
-    (1112.0, 1008.0, 0.5184, 0.6035), // the lone inn
+    (1112.0, 1008.0, 0.5184, 0.6035), // the Last Hope Inn
 ];
 
 /// For the WHDLoad `Map` picture (640x400).

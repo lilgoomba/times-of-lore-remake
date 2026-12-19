@@ -72,7 +72,7 @@ OPTIONS:
                           story, 7 hero choice, 8-10 the heroes)
     --load <slot>         Start from a saved game (1-8, quick or inn)
     --travel <town>       With --screenshot: fast travel first (eralan, lankwell,
-                          rhyder, treela, hampton, canestor, lone-inn)
+                          rhyder, treela, hampton, ganestor, lone-inn)
     --save-to <slot>      With --screenshot: save after walking (inn = lodge)
     --classic             Amiga rules: every NES improvement off (not saved)
     --map-image <file>    Picture of the illustrated map (PNG, JPEG or the

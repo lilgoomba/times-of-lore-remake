@@ -559,6 +559,8 @@ impl Settings {
     pub fn parse(text: &str) -> (Settings, Vec<String>) {
         let mut s = Settings::default();
         let mut warnings = Vec::new();
+        // Which pad actions the file sets itself.
+        let mut pad_given: Vec<crate::pad::Action> = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or("").trim();
             if line.is_empty() || line.starts_with('[') {
@@ -568,10 +570,14 @@ impl Settings {
                 warnings.push(format!("line {}: expected key = value", n + 1));
                 continue;
             };
+            if let Some(a) = crate::pad::Action::from_key(k.trim()) {
+                pad_given.push(a);
+            }
             if let Err(e) = s.set(k.trim(), v) {
                 warnings.push(format!("line {}: {}: {e}", n + 1, k.trim()));
             }
         }
+        s.pad.resolve_defaults(&pad_given, &mut warnings);
         (s, warnings)
     }
 
@@ -757,5 +763,33 @@ mod tests {
         assert!(ini.contains("map_key = N,Tab") && ini.contains("map_reveal = explored"));
         let (again, _) = Settings::parse(&ini);
         assert_eq!(again, s);
+    }
+    #[test]
+    fn old_pad_bindings_do_not_collide_with_new_defaults() {
+        use crate::pad::{Action, Button};
+        // A file from before pad_map existed, with the old inventory
+        // default: Back stays the inventory, the map goes to RT.
+        let (s, w) = Settings::parse("[gamepad]\npad_inventory = back\n");
+        assert_eq!(s.pad.action(Button::Back), Some(Action::Inventory));
+        assert_eq!(s.pad.action(Button::RightTrigger), Some(Action::Map));
+        assert_eq!(w.len(), 1, "{w:?}");
+        // Same, and RT is taken too: the map is left unbound.
+        let (s, _) = Settings::parse("[gamepad]\npad_inventory = back\npad_talk = righttrigger\n");
+        assert_eq!(s.pad.action(Button::Back), Some(Action::Inventory));
+        assert_eq!(s.pad.value(Action::Map), "none");
+        assert_eq!(s.pad.action(Button::RightTrigger), Some(Action::Talk));
+        // A file from the RT-map version keeps its own choices.
+        let (s, w) = Settings::parse("[gamepad]\npad_inventory = back\npad_map = righttrigger\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.pad.action(Button::Back), Some(Action::Inventory));
+        assert_eq!(s.pad.action(Button::RightTrigger), Some(Action::Map));
+        // No pad lines: the new defaults.
+        let (s, w) = Settings::parse("[gamepad]\nrumble = on\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.pad.action(Button::Back), Some(Action::Map));
+        assert_eq!(s.pad.action(Button::RightTrigger), Some(Action::Inventory));
+        // The file sets the map to Back itself: that choice wins.
+        let (s, _) = Settings::parse("[gamepad]\npad_map = back\n");
+        assert_eq!(s.pad.action(Button::Back), Some(Action::Map));
     }
 }
