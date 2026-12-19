@@ -40,6 +40,29 @@ impl Frame {
         }
     }
 
+    /// Alpha-blends a solid rectangle onto the frame (`alpha` in 0..=255).
+    pub fn fill_rect_alpha(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        c: [u8; 3],
+        alpha: u8,
+    ) {
+        let a = alpha as u16;
+        let inv = 255 - a;
+        for yy in y..(y.saturating_add(h)).min(self.h) {
+            for xx in x..(x.saturating_add(w)).min(self.w) {
+                let i = (yy * self.w + xx) * 3;
+                for k in 0..3 {
+                    self.px[i + k] =
+                        ((self.px[i + k] as u16 * inv + c[k] as u16 * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
     pub fn put(&mut self, x: usize, y: usize, c: [u8; 3]) {
         if x < self.w && y < self.h {
             let i = (y * self.w + x) * 3;

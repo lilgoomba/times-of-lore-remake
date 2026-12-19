@@ -246,10 +246,11 @@ pub mod sfx {
     pub const LEAVE: u8 = 0x08;
     /// A thrown weapon: the whoosh, as the swing.
     pub const THROW: u8 = 0x07;
-    /// The icon bar's cursor moves (`$66A4`, `$675A`).
+    /// The icon bar's cursor moves (`$66A4`, `$675A`). Unused: menu SFX are silenced.
+    #[allow(dead_code)]
     pub const MENU: u8 = 0x05;
-    /// The icon bar opens or closes (`$6226`, `$5B4E`): used for a menu
-    /// choice.
+    /// The icon bar opens or closes (`$6226`, `$5B4E`): bell chime. Unused: menu/map SFX are silenced.
+    #[allow(dead_code)]
     pub const CONFIRM: u8 = 0x06;
     /// Magic (`$9212`): used for the victory.
     pub const MAGIC: u8 = 0x0F;

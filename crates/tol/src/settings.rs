@@ -164,6 +164,7 @@ pub struct Settings {
     pub music: bool,
     pub music_volume: u8,
     pub sfx_volume: u8,
+    pub footsteps: bool,
     // [keys]: SDL key names, comma separated
     pub keys: Keys,
     // [gamepad]: controller mapping names (crate::pad), dead zone, rumble
@@ -247,6 +248,7 @@ impl Default for Settings {
             music: true,
             music_volume: 80,
             sfx_volume: 80,
+            footsteps: true,
             keys: Keys::default(),
             pad: crate::pad::Bindings::default(),
             stick_deadzone: 25,
@@ -298,6 +300,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "audio", key: "music", label: "Music", options: ON_OFF, help: "the Amiga tunes: title, intro, ending" },
     Entry { section: "audio", key: "music_volume", label: "Music volume", options: VOLUME, help: "0-100" },
     Entry { section: "audio", key: "sfx_volume", label: "Sound volume", options: VOLUME, help: "0-100" },
+    Entry { section: "audio", key: "footsteps", label: "Footsteps", options: ON_OFF, help: "footstep sound while walking" },
     Entry { section: "keys", key: "up", label: "Key: up", options: &[], help: "" },
     Entry { section: "keys", key: "down", label: "Key: down", options: &[], help: "" },
     Entry { section: "keys", key: "left", label: "Key: left", options: &[], help: "" },
@@ -381,6 +384,7 @@ impl Settings {
             music: self.music,
             music_volume: self.music_volume,
             sfx_volume: self.sfx_volume,
+            footsteps: self.footsteps,
             ..Settings::classic()
         }
     }
@@ -399,6 +403,7 @@ impl Settings {
             music: self.music,
             music_volume: self.music_volume,
             sfx_volume: self.sfx_volume,
+            footsteps: self.footsteps,
             ..Settings::default()
         }
     }
@@ -447,6 +452,7 @@ impl Settings {
             "music" => on_off(self.music),
             "music_volume" => self.music_volume.to_string(),
             "sfx_volume" => self.sfx_volume.to_string(),
+            "footsteps" => on_off(self.footsteps),
             "up" => k.up.clone(),
             "down" => k.down.clone(),
             "left" => k.left.clone(),
@@ -548,6 +554,7 @@ impl Settings {
             "music" => self.music = parse_bool(v)?,
             "music_volume" => self.music_volume = vol(v)?,
             "sfx_volume" => self.sfx_volume = vol(v)?,
+            "footsteps" => self.footsteps = parse_bool(v)?,
             "up" | "down" | "left" | "right" | "attack" | "command" | "pause" | "quick_save"
             | "quick_load" | "map_key" => {
                 if v.is_empty() {
@@ -901,5 +908,30 @@ mod tests {
         assert_eq!(Settings::classic().anti_aliasing, AntiAliasing::Off);
         assert_eq!(s.with_classic_rules().anti_aliasing, AntiAliasing::Smooth);
         assert_eq!(s.with_classic_rules().view, View::Classic);
+    }
+
+    #[test]
+    fn footsteps_setting_defaults_toggles_and_round_trips() {
+        let mut s = Settings::default();
+        assert!(s.footsteps);
+        assert_eq!(s.get("footsteps").as_deref(), Some("on"));
+
+        s.set("footsteps", "off").unwrap();
+        assert!(!s.footsteps);
+        assert_eq!(s.get("footsteps").as_deref(), Some("off"));
+
+        let ini = s.to_ini();
+        assert!(ini.contains("footsteps = off"), "{ini}");
+        let (parsed, warnings) = Settings::parse(&ini);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!parsed.footsteps);
+
+        // Preserved across rule presets.
+        assert!(!parsed.with_classic_rules().footsteps);
+        assert!(!parsed.with_remastered_rules().footsteps);
+
+        s.set("footsteps", "on").unwrap();
+        assert!(s.footsteps);
+        assert!(s.set("footsteps", "maybe").is_err());
     }
 }

@@ -187,11 +187,6 @@ impl Menu {
         !self.stack.is_empty()
     }
 
-    /// The open page and its selected entry.
-    pub fn selected(&self) -> Option<(usize, usize)> {
-        self.stack.last().map(|s| (self.stack.len(), s.sel))
-    }
-
     pub fn top(&self) -> Option<&Screen> {
         self.stack.last()
     }
@@ -297,8 +292,14 @@ impl Menu {
         if place.is_none() && above.is_none() {
             dim(f);
         }
-        f.fill_rect(x0, y0, w, h, [24, 20, 36]);
-        border(f, x0, y0, w, h, [200, 170, 90]);
+        if place.is_some() {
+            f.fill_rect_alpha(x0 + 2, y0 + 2, w, h, [0, 0, 0], 115);
+            f.fill_rect_alpha(x0, y0, w, h, [14, 12, 26], 215);
+            border(f, x0, y0, w, h, [215, 185, 100]);
+        } else {
+            f.fill_rect(x0, y0, w, h, [24, 20, 36]);
+            border(f, x0, y0, w, h, [200, 170, 90]);
+        }
         f.text(x0 + 8, y0 + 5, &s.title, [255, 220, 120]);
         for (row, i) in s.items.iter().enumerate().skip(s.top).take(rows) {
             let y = y0 + 18 + (row - s.top) * LH;
@@ -333,22 +334,36 @@ impl Menu {
             if !i.help.is_empty() {
                 let y = (y0 + h + 4).min(f.h - 9);
                 if place.is_some() {
-                    // Beside a picture: wrap the help under the box.
-                    let max = (f.w.saturating_sub(x0 + 2) / CW).max(8);
+                    // Over title art: wrap the help under the box with a dark translucent backing.
+                    let max = (f.w.saturating_sub(x0 + 4) / CW).max(8);
+                    let mut lines = Vec::new();
                     let mut line = String::new();
-                    let mut yy = y;
                     for word in i.help.split(' ') {
                         if !line.is_empty() && line.len() + 1 + word.len() > max {
-                            f.text(x0, yy, &line, [200, 200, 160]);
-                            yy += 9;
-                            line.clear();
+                            lines.push(std::mem::take(&mut line));
                         }
                         if !line.is_empty() {
                             line.push(' ');
                         }
                         line.push_str(word);
                     }
-                    f.text(x0, yy, &line, [200, 200, 160]);
+                    if !line.is_empty() {
+                        lines.push(line);
+                    }
+                    let text_w = lines.iter().map(|l| l.len() * CW).max().unwrap_or(0);
+                    let box_h = lines.len() * 9 + 2;
+                    let top = y.min(f.h.saturating_sub(box_h + 1));
+                    f.fill_rect_alpha(
+                        x0.saturating_sub(2),
+                        top.saturating_sub(1),
+                        (text_w + 4).min(f.w.saturating_sub(x0.saturating_sub(2))),
+                        box_h,
+                        [10, 8, 18],
+                        195,
+                    );
+                    for (k, l) in lines.iter().enumerate() {
+                        f.text(x0, top + k * 9, l, [235, 225, 175]);
+                    }
                 } else {
                     let max = (f.w - 8) / CW;
                     let mut help = i.help.clone();

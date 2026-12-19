@@ -170,63 +170,133 @@ impl Game {
         self.player = Player::new(x, y);
     }
 
-    /// Where the main menu's first page goes, beside the picture.
-    pub(crate) fn title_layout(&self, f: &Frame) -> ((usize, usize), (usize, usize)) {
-        let (_, _, w, _) = SCENE;
+    /// Where the main menu box sits over the full-screen Amiga opening art:
+    /// tucked slightly right of centre so the castle and mountains stay
+    /// unobstructed on the left, and below the top title banner.
+    pub(crate) fn title_menu_pos(&self, f: &Frame) -> (usize, usize) {
+        let banner_bottom = title_banner_bounds(f).1;
         let menu_w = 16 * 6 + 20;
-        let gap = 10;
-        let x0 = f.w.saturating_sub(w + gap + menu_w) / 2;
-        let y0 = (f.h.saturating_sub(SCENE.3) / 2 + 12).min(f.h.saturating_sub(SCENE.3));
-        ((x0, y0), (x0 + w + gap, y0 + 14))
+        let menu_h = 5 * 10 + 24 + 10;
+        let mx = ((f.w * 2) / 3)
+            .saturating_sub(menu_w / 2)
+            .min(f.w.saturating_sub(menu_w + 8));
+        let body_top = banner_bottom + 6;
+        let my = body_top + f.h.saturating_sub(body_top + menu_h + 18) / 2;
+        (mx, my)
     }
 
     pub(crate) fn draw_title(&mut self, f: &mut Frame) {
-        f.fill_rect(0, 0, f.w, f.h, [14, 12, 24]);
-        let hero_page = self.menu.top().is_some_and(|s| s.page == Page::NewGame);
+        let top_page = self.menu.top().map(|s| s.page);
+        let hero_page = top_page == Some(Page::NewGame);
+        let on_root = matches!(top_page, Some(Page::Title | Page::NewGame) | None);
         let (picture, scene) = if hero_page {
             (HERO_PICTURE, HERO_SCENE)
         } else {
             (LANDSCAPE.0, SCENE)
         };
-        let ((px, py), at) = self.title_layout(f);
         match self.world.intro.get(picture) {
-            Some(p) => blit(f, p, scene, px, py),
-            None => f.fill_rect(px, py, scene.2, scene.3, [30, 40, 70]),
+            Some(p) => blit_cover(f, p, scene),
+            None => draw_fallback_bg(f),
         }
-        self.menu.at = Some(at);
-        big_text(f, py.saturating_sub(26), "TIMES OF LORE", [255, 220, 120]);
-        let sub = "Amiga graphics - NES improvements";
-        f.text(
-            f.w.saturating_sub(sub.len() * 6) / 2,
-            py.saturating_sub(10),
-            sub,
-            [170, 160, 200],
-        );
+        self.menu.at = Some(self.title_menu_pos(f));
+        if on_root {
+            let (banner_y, banner_bottom) = title_banner_bounds(f);
+            let banner_h = banner_bottom.saturating_sub(banner_y);
+            f.fill_rect_alpha(0, banner_y, f.w, banner_h, [10, 8, 20], 165);
+            f.fill_rect_alpha(0, banner_y, f.w, 1, [215, 185, 100], 180);
+            f.fill_rect_alpha(
+                0,
+                banner_bottom.saturating_sub(1),
+                f.w,
+                1,
+                [215, 185, 100],
+                180,
+            );
+
+            let scale = if f.w >= 500 { 3 } else { 2 };
+            let title_y = banner_y + 5;
+            scaled_text_shadow(f, title_y, "TIMES OF LORE", scale, [255, 224, 128]);
+            let sub = "Amiga graphics - NES improvements";
+            let sub_x = f.w.saturating_sub(sub.len() * 6) / 2;
+            let sub_y = title_y + 8 * scale + 3;
+            f.text(sub_x + 1, sub_y + 1, sub, [12, 10, 20]);
+            f.text(sub_x, sub_y, sub, [220, 210, 238]);
+        }
         self.menu.draw(f);
     }
 }
 
-/// Copies the `(x, y, w, h)` part of `p` to (dx, dy) of `f`.
-fn blit(f: &mut Frame, p: &Frame, r: (usize, usize, usize, usize), dx: usize, dy: usize) {
-    let (sx, sy, w, h) = r;
-    for y in 0..h.min(p.h.saturating_sub(sy)) {
-        for x in 0..w.min(p.w.saturating_sub(sx)) {
-            let si = ((sy + y) * p.w + sx + x) * 3;
-            f.put(dx + x, dy + y, [p.px[si], p.px[si + 1], p.px[si + 2]]);
+/// Top and bottom y-coordinates of the title banner strip.
+fn title_banner_bounds(f: &Frame) -> (usize, usize) {
+    let scale = if f.w >= 500 { 3 } else { 2 };
+    let y0 = if f.h >= 300 { 16 } else { 8 };
+    let h = 5 + 8 * scale + 3 + 8 + 5;
+    (y0, (y0 + h).min(f.h))
+}
+
+/// Scales the `(x, y, w, h)` crop of `p` to cover all of `f` (nearest
+/// neighbour, preserving aspect ratio and centring the crop).
+fn blit_cover(f: &mut Frame, p: &Frame, r: (usize, usize, usize, usize)) {
+    let (sx0, sy0, sw, sh) = r;
+    let sw = sw.min(p.w.saturating_sub(sx0));
+    let sh = sh.min(p.h.saturating_sub(sy0));
+    if f.w == 0 || f.h == 0 || sw == 0 || sh == 0 {
+        return;
+    }
+    let scale = (f.w as f64 / sw as f64).max(f.h as f64 / sh as f64);
+    let vis_w = f.w as f64 / scale;
+    let vis_h = f.h as f64 / scale;
+    let ox = sx0 as f64 + (sw as f64 - vis_w) * 0.5;
+    let oy = sy0 as f64 + (sh as f64 - vis_h) * 0.5;
+    let max_x = sx0 + sw - 1;
+    let max_y = sy0 + sh - 1;
+    for y in 0..f.h {
+        let sy = ((oy + (y as f64 + 0.5) / scale) as usize).clamp(sy0, max_y);
+        let row_src = sy * p.w;
+        let row_dst = y * f.w;
+        for x in 0..f.w {
+            let sx = ((ox + (x as f64 + 0.5) / scale) as usize).clamp(sx0, max_x);
+            let si = (row_src + sx) * 3;
+            let di = (row_dst + x) * 3;
+            f.px[di..di + 3].copy_from_slice(&p.px[si..si + 3]);
         }
     }
 }
 
-/// Text at twice the size, centred.
-fn big_text(f: &mut Frame, y: usize, s: &str, c: [u8; 3]) {
+/// Graceful fallback background when Amiga intro art is not loaded.
+fn draw_fallback_bg(f: &mut Frame) {
+    let denom = f.h.max(1);
+    for y in 0..f.h {
+        let t = (y * 255) / denom;
+        let c = [
+            (14 + (t * 14) / 255) as u8,
+            (12 + (t * 16) / 255) as u8,
+            (26 + (t * 32) / 255) as u8,
+        ];
+        f.fill_rect(0, y, f.w, 1, c);
+    }
+}
+
+/// Centred text drawn at integer `scale` with a crisp dark drop shadow.
+fn scaled_text_shadow(f: &mut Frame, y: usize, s: &str, scale: usize, c: [u8; 3]) {
+    let scale = scale.max(1);
     let mut t = Frame::new(s.len() * 6, 8);
     t.text(0, 0, s, [255, 255, 255]);
-    let x0 = f.w.saturating_sub(t.w * 2) / 2;
-    for ty in 0..t.h {
-        for tx in 0..t.w {
-            if t.px[(ty * t.w + tx) * 3] != 0 {
-                for (ox, oy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    f.put(x0 + tx * 2 + ox, y + ty * 2 + oy, c);
+    let x0 = f.w.saturating_sub(t.w * scale) / 2;
+    let shadow = [12, 10, 20];
+    for (pass_c, off) in [(shadow, 1usize), (c, 0usize)] {
+        for ty in 0..t.h {
+            for tx in 0..t.w {
+                if t.px[(ty * t.w + tx) * 3] != 0 {
+                    for oy in 0..scale {
+                        for ox in 0..scale {
+                            f.put(
+                                x0 + tx * scale + ox + off,
+                                y + ty * scale + oy + off,
+                                pass_c,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -243,9 +313,26 @@ mod tests {
     }
 
     #[test]
-    fn big_text_draws_inside_small_frames() {
+    fn scaled_text_draws_inside_small_frames() {
         let mut f = Frame::new(40, 20);
-        big_text(&mut f, 2, "TIMES OF LORE", [255, 0, 0]);
+        scaled_text_shadow(&mut f, 2, "TIMES OF LORE", 2, [255, 0, 0]);
         assert!(f.px.contains(&255));
+    }
+
+    #[test]
+    fn blit_cover_and_fallback_handle_all_view_sizes() {
+        let mut src = Frame::new(320, 200);
+        src.fill_rect(16, 20, 172, 103, [40, 120, 200]);
+        for (w, h) in [(320, 200), (384, 216), (640, 400), (768, 432)] {
+            let mut f = Frame::new(w, h);
+            blit_cover(&mut f, &src, SCENE);
+            assert_eq!(&f.px[..3], &[40, 120, 200]);
+            let last = (w * h - 1) * 3;
+            assert_eq!(&f.px[last..last + 3], &[40, 120, 200]);
+
+            let mut fb = Frame::new(w, h);
+            draw_fallback_bg(&mut fb);
+            assert!(fb.px.iter().any(|&v| v > 0));
+        }
     }
 }

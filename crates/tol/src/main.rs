@@ -1249,7 +1249,9 @@ impl Game {
         }
         if self.step_px >= audio::sfx::FOOTSTEP_PX {
             self.step_px -= audio::sfx::FOOTSTEP_PX;
-            self.sound(audio::sfx::FOOTSTEP);
+            if self.settings.footsteps {
+                self.sound(audio::sfx::FOOTSTEP);
+            }
         }
         // Once no tile of the body is in the building's area, the outdoor
         // view returns too (for doors entered going down or right, which
@@ -1334,7 +1336,7 @@ impl Game {
             return;
         }
         let (vw, vh) = self.settings.view.window();
-        if (vw, vh) == (f.w, f.h) {
+        if (vw, vh) == (f.w, f.h) || f.w < vw + 4 || f.h < vh + 4 {
             self.draw_world(f);
         } else {
             let mut sub = Frame::new(vw, vh);
@@ -2777,15 +2779,6 @@ fn run_window(
         if game.as_ref().is_some_and(|g| g.quit) {
             break 'main;
         }
-        // The view or anti-aliasing setting may have changed in the menu.
-        if size(&game) != (fw, fh) || aa_of(&game) != active_aa {
-            (fw, fh) = size(&game);
-            active_aa = aa_of(&game);
-            if (frame.w, frame.h) != (fw, fh) {
-                frame = Frame::new(fw, fh);
-            }
-            texture = make_texture(fw, fh, active_aa)?;
-        }
         let now = std::time::Instant::now();
         acc += now - last;
         last = now;
@@ -2846,6 +2839,17 @@ fn run_window(
                     FullscreenType::Off
                 });
             }
+        }
+        // Sync frame and streaming texture with the active view and
+        // anti-aliasing right before drawing, after both keyboard/window
+        // events and gamepad repeat navigation have been applied.
+        if size(&game) != (fw, fh) || aa_of(&game) != active_aa {
+            (fw, fh) = size(&game);
+            active_aa = aa_of(&game);
+            if (frame.w, frame.h) != (fw, fh) {
+                frame = Frame::new(fw, fh);
+            }
+            texture = make_texture(fw, fh, active_aa)?;
         }
         let img = match &mut game {
             Some(g) => {
@@ -3150,13 +3154,24 @@ mod tests {
         // The swing.
         g.attack();
         assert_eq!(g.sfx.first(), Some(&audio::sfx::SWING));
-        // The menu cursor.
+        // Menus and map are silent (no bell or cursor SFX).
         g.sfx.clear();
         g.open_menu(menu::Page::Command);
         g.menu_nav(menu::Nav::Down);
-        assert_eq!(g.sfx, [audio::sfx::CONFIRM, audio::sfx::MENU]);
+        g.menu_nav(menu::Nav::Back);
+        g.open_menu(menu::Page::Settings);
+        g.menu_nav(menu::Nav::Down);
+        g.menu_nav(menu::Nav::Right);
         g.menu.close();
-        // Footsteps: one every 8 pixels walked.
+        g.toggle_map();
+        g.map_nav(menu::Nav::Confirm);
+        g.map_nav(menu::Nav::Back);
+        assert!(
+            g.sfx.is_empty(),
+            "menus and map must be silent: {:?}",
+            g.sfx
+        );
+        // Footsteps: one every 8 pixels walked when enabled.
         g.sfx.clear();
         g.attack = 0;
         let x0 = g.player.x;
@@ -3167,6 +3182,20 @@ mod tests {
         let steps = g.sfx.iter().filter(|&&s| s == audio::sfx::FOOTSTEP).count() as i64;
         eprintln!("walked {} steps {steps}", g.player.y);
         assert!(steps >= 3, "{steps} footsteps ({walked})");
+        // Footsteps off: walking emits no footstep SFX, while combat swing still does.
+        g.settings.footsteps = false;
+        g.sfx.clear();
+        for _ in 0..30 {
+            g.tick(Input { dx: 0, dy: -1 });
+        }
+        assert!(
+            !g.sfx.contains(&audio::sfx::FOOTSTEP),
+            "footsteps disabled: {:?}",
+            g.sfx
+        );
+        g.attack();
+        assert_eq!(g.sfx.first(), Some(&audio::sfx::SWING));
+        g.settings.footsteps = true;
         // Out of the building.
         g.sfx.clear();
         g.attack = 0;
@@ -4856,5 +4885,88 @@ mod playtest_fixes_3_tests {
                 .any(|it| it.label.starts_with("Wait until")),
             "Classic mode should not show Wait until night/day"
         );
+    }
+
+    #[test]
+    fn switching_all_views_and_anti_aliasing_modes_never_panics_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+
+        let views = [
+            settings::View::Full,
+            settings::View::Wide,
+            settings::View::Full2x,
+            settings::View::Wide2x,
+            settings::View::Classic,
+        ];
+        let aas = [
+            settings::AntiAliasing::Off,
+            settings::AntiAliasing::Sharp,
+            settings::AntiAliasing::Smooth,
+        ];
+
+        // 1. Every (from -> to) view transition with both a stale previous-size
+        //    frame (reproducing the gamepad repeat transition before frame
+        //    resize) and a freshly resized frame across all AA modes.
+        for (i, &from) in views.iter().enumerate() {
+            for (j, &to) in views.iter().enumerate() {
+                g.settings.view = from;
+                g.settings.anti_aliasing = aas[(i + j) % aas.len()];
+                let (old_w, old_h) = g.frame_size();
+                let mut stale = Frame::new(old_w, old_h);
+
+                g.settings.view = to;
+                g.title = false;
+                g.map = None;
+                g.menu.close();
+                g.open_menu(menu::Page::Settings);
+                g.draw(&mut stale);
+
+                let (w, h) = g.frame_size();
+                let mut f = Frame::new(w, h);
+                g.draw(&mut f);
+            }
+        }
+
+        // 2. Every (View, AntiAliasing) pair renders outdoors, indoors, map,
+        //    and main menu over Amiga opening art cleanly.
+        for &view in &views {
+            for &aa in &aas {
+                g.settings.view = view;
+                g.settings.anti_aliasing = aa;
+                let (w, h) = g.frame_size();
+                let mut f = Frame::new(w, h);
+
+                g.title = false;
+                g.map = None;
+                g.menu.close();
+                g.state.inside = None;
+                g.draw(&mut f);
+
+                g.place_at_start();
+                g.draw(&mut f);
+
+                g.toggle_map();
+                g.draw(&mut f);
+                g.map = None;
+
+                g.show_title();
+                g.draw(&mut f);
+                g.title = false;
+                g.menu.close();
+
+                if aa == settings::AntiAliasing::Sharp {
+                    let prescaled = Frame::new(f.w * 2, f.h * 2);
+                    assert_eq!(prescaled.px.len(), (w * 2) * (h * 2) * 3);
+                }
+            }
+        }
     }
 }

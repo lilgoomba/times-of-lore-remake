@@ -28,7 +28,6 @@ impl Game {
             if b.dpad().is_none() {
                 self.rebinding = None;
                 self.settings.pad.rebind(a, b);
-                self.sound(crate::audio::sfx::CONFIRM);
                 self.settings_changed();
             }
             return;

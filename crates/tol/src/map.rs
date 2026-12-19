@@ -871,7 +871,6 @@ impl Game {
             frames: 0,
             interior: true,
         });
-        self.sound(crate::audio::sfx::CONFIRM);
     }
 
     /// Keys and buttons while the map is open. Returns true if handled.
