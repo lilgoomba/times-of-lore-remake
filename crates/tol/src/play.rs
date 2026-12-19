@@ -247,8 +247,52 @@ impl Game {
             "drop" => self.open_menu(Page::Pick(Pick::Drop)),
             "use" => self.open_menu(Page::Pick(Pick::Use)),
             "give" => self.open_menu(Page::Pick(Pick::Give)),
+            "wait" => self.wait_until_change(),
             _ => {}
         }
+    }
+
+    /// Passes time until the next transition between day (hour 3) and
+    /// night (hour 13), updating hourly story events (such as the Ganestor
+    /// spy) and catching up NPC schedules.
+    pub(crate) fn wait_until_change(&mut self) {
+        if self.combat.count() > 0 || self.fighting_npc_on_screen() {
+            self.state.say("Not while enemies are near!");
+            return;
+        }
+        let cur = self.combat.hour();
+        let to_night = !self.combat.night();
+        let target = if to_night { 13u64 } else { 3u64 };
+        let delta = (target + 16 - cur) % 16;
+        let delta = if delta == 0 { 16 } else { delta };
+        let base_hour = self.combat.clock / crate::combat::HOUR_TICKS;
+        for step in 1..=delta {
+            self.combat.clock = (base_hour + step) * crate::combat::HOUR_TICKS;
+            self.plot_hour();
+        }
+        self.combat.clear_field();
+        self.people_catch_up();
+        self.state.say(if to_night {
+            "You wait until nightfall."
+        } else {
+            "You wait until daybreak."
+        });
+    }
+
+    /// Whether any hostile/fighting placed person is currently on screen.
+    fn fighting_npc_on_screen(&self) -> bool {
+        let Some(plot) = &self.plot else {
+            return false;
+        };
+        let (b, f) = self.view_key();
+        let (px, py) = self.player.tile();
+        self.people.list.iter().any(|p| {
+            if p.gone || !p.here(b, f) || !plot.fighting(p.slot) {
+                return false;
+            }
+            let (cx, cy) = p.centre();
+            (cx - px).abs() <= 14 && (cy - py).abs() <= 10
+        })
     }
 
     pub(crate) fn do_pick(&mut self, pick: Pick, n: usize) {
@@ -758,6 +802,7 @@ impl Game {
                     self.tick(crate::game::Input::default());
                 }
             }
+            "wait_time" => self.wait_until_change(),
             // For screenshots of the victory pictures.
             "ending" => self.start_ending(),
             "next" if self.ending.is_some() => self.ending_next(),

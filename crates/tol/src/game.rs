@@ -144,14 +144,30 @@ impl Player {
         let (nx, ny) = (self.x + dx, self.y + dy);
         let (tx, ty) = (nx.div_euclid(TILE_PX), ny.div_euclid(TILE_PX));
         if (tx, ty) != (ox, oy) {
-            let edge = if dx != 0 {
-                row_attr(t, tx + dx, ty, 0, 1).map(|a| (a, tx + dx, ty))
+            let (cx, cy, sx, sy) = if dx != 0 {
+                (tx + dx, ty, 0, 1)
             } else {
-                row_attr(t, tx, ty + dy, 1, 0).map(|a| (a, tx, ty + dy))
+                (tx, ty + dy, 1, 0)
             };
-            let Some((a, ex, ey)) = edge else {
+            let Some(a) = row_attr(t, cx, cy, sx, sy) else {
+                // Wall levers (e.g. Ganestor inn basement, castle dungeon,
+                // temple) are a single Attr::Door tile embedded in solid
+                // Attr::Blocked wall tiles. Trigger the lever when bumped
+                // while keeping movement blocked.
+                for k in -1..=1 {
+                    let (lx, ly) = (cx + k * sx, cy + k * sy);
+                    if Attr::from_value(t.attr(lx, ly) & !0x08) == Attr::Door {
+                        let prev = Attr::from_value(t.attr(lx - sx, ly - sy) & !0x08);
+                        let next = Attr::from_value(t.attr(lx + sx, ly + sy) & !0x08);
+                        if prev == Attr::Blocked && next == Attr::Blocked {
+                            t.trigger(Attr::Door, lx, ly);
+                            break;
+                        }
+                    }
+                }
                 return false;
             };
+            let (ex, ey) = (cx, cy);
             let ok = match Attr::from_value(a) {
                 Attr::Open => true,
                 Attr::Blocked => false,
@@ -217,10 +233,9 @@ impl Player {
         }
         let mut moved = 0;
         for _ in 0..px {
-            if dx != 0 && self.nudge(dx, 0, t) {
-                moved += 1;
-            }
-            if dy != 0 && self.nudge(0, dy, t) {
+            let mx = dx != 0 && self.nudge(dx, 0, t);
+            let my = dy != 0 && self.nudge(0, dy, t);
+            if mx || my {
                 moved += 1;
             }
         }
@@ -548,5 +563,67 @@ mod tests {
         let tx = x / 8;
         assert!(tx <= 8 || tx >= 12, "outside the wall: {tx}");
         assert_eq!(nearest_free(-500, -500, 3, &m), None);
+    }
+
+    #[test]
+    fn diagonal_walk_advances_animation_at_same_rate_as_cardinal() {
+        for ramp in [false, true] {
+            let mut p_card = Player::new(100, 100);
+            let mut p_diag = Player::new(100, 100);
+            p_card.ramp = ramp;
+            p_diag.ramp = ramp;
+            for _ in 0..60 {
+                p_card.step(Input { dx: 1, dy: 0 }, &mut Free);
+                p_diag.step(Input { dx: 1, dy: 1 }, &mut Free);
+                assert_eq!(
+                    p_diag.walk, p_card.walk,
+                    "diagonal walk counter must match cardinal (ramp={ramp})"
+                );
+                assert_eq!(
+                    (p_diag.walk / WALK_FRAME_PX) % 4,
+                    (p_card.walk / WALK_FRAME_PX) % 4,
+                    "diagonal walk animation frame must match cardinal (ramp={ramp})"
+                );
+            }
+            assert!(p_diag.walk > 0);
+        }
+    }
+
+    #[test]
+    fn single_tile_wall_lever_triggers_when_bumped() {
+        struct LeverWall {
+            triggers: Vec<(i64, i64)>,
+        }
+        impl Terrain for LeverWall {
+            fn attr(&self, tx: i64, ty: i64) -> u8 {
+                if ty == 3 {
+                    if tx == 10 {
+                        2 // Attr::Door (1-tile lever)
+                    } else {
+                        1 // Attr::Blocked (solid wall)
+                    }
+                } else {
+                    0
+                }
+            }
+            fn trigger(&mut self, attr: Attr, tx: i64, ty: i64) -> bool {
+                if attr == Attr::Door {
+                    self.triggers.push((tx, ty));
+                }
+                false
+            }
+        }
+        let mut wall = LeverWall {
+            triggers: Vec::new(),
+        };
+        let mut p = Player::new(10 * TILE_PX + 4, 5 * TILE_PX + 4);
+        for _ in 0..10 {
+            p.step(Input { dx: 0, dy: -1 }, &mut wall);
+        }
+        assert!(
+            wall.triggers.contains(&(10, 3)),
+            "bumping 1-tile lever must trigger Attr::Door at (10, 3)"
+        );
+        assert_eq!(p.tile().1, 5, "player stays outside the solid wall");
     }
 }

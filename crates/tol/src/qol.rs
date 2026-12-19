@@ -132,7 +132,7 @@ impl Game {
                 } else {
                     "Talk"
                 };
-                let items = vec![
+                let mut items = vec![
                     Item::new(talk, Action::Command("talk")),
                     Item::new("Examine", Action::Command("examine")),
                     Item::new("Inventory", Action::Command("inventory")),
@@ -140,8 +140,19 @@ impl Game {
                     Item::new("Take", Action::Command("take")),
                     Item::new("Use", Action::Command("use")),
                     Item::new("Give", Action::Command("give")),
-                    Item::new("Game options", Action::Open(Page::Pause)),
                 ];
+                if s.save_anywhere || s.fast_travel != FastTravel::Off {
+                    let wait_label = if self.combat.night() {
+                        "Wait until day"
+                    } else {
+                        "Wait until night"
+                    };
+                    items.push(
+                        Item::new(wait_label, Action::Command("wait"))
+                            .help("pass time until nightfall or daybreak"),
+                    );
+                }
+                items.push(Item::new("Game options", Action::Open(Page::Pause)));
                 ("Command".into(), items)
             }
             Page::Pause => {

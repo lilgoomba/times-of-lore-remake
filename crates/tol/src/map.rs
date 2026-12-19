@@ -722,7 +722,33 @@ fn clean_unseen(
                 }
             }
             if !west && !edge {
-                continue; // enclosed: a lake, kept
+                // Enclosed far component (e.g. the middle of a lake beyond
+                // KEEP_MARGIN from reachable land). Unused Amiga world-tree
+                // blocks in the middle of large lakes can contain stray grass
+                // rings; if the visible rim surrounding this component is
+                // water, fill the enclosed centre cleanly with water.
+                let mut water_rim = 0usize;
+                let mut other_rim = 0usize;
+                for &ci in &cells {
+                    let (cx, cy) = (ci % width, ci / width);
+                    let (n, k) = neighbours(cx, cy);
+                    for &(nx, ny) in &n[..k] {
+                        let j = idx(nx, ny);
+                        if !far(j) {
+                            if matches!(terrain[j], Terrain::Water | Terrain::Shallow) {
+                                water_rim += 1;
+                            } else {
+                                other_rim += 1;
+                            }
+                        }
+                    }
+                }
+                if water_rim > other_rim {
+                    for i in cells {
+                        px[i] = Terrain::Water.colour();
+                    }
+                }
+                continue;
             }
             // 4.
             for i in cells {
@@ -751,7 +777,7 @@ impl Overview {
         for y in 0..LAND_H {
             for x in 0..2048i64 {
                 let dungeon = x < LAND_X0;
-                let t = w.tile(x, y, None).unwrap_or(0);
+                let (t, from_piece) = w.tile_with_bank(x, y, None).unwrap_or((0, false));
                 let i = (y * 2048 + x) as usize;
                 if dungeon {
                     // The dungeons, as stored, with the dungeon tiles.
@@ -763,7 +789,7 @@ impl Overview {
                     ];
                 } else {
                     let solid = w.tile_solid(t);
-                    let tr = Terrain::classify(w.tile_colour(t, false), solid);
+                    let tr = Terrain::classify(w.tile_colour(t, from_piece), solid);
                     terrain[i] = tr;
                     px[i] = tr.colour();
                     walk[i] = !solid;

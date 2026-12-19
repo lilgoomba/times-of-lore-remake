@@ -395,8 +395,17 @@ impl Game {
         if !out.messages.is_empty() {
             self.state.say(out.messages.join(" "));
         }
+        let mut map_changed = false;
         for &(o, v) in &out.map_edits {
-            self.world.edit_map(o, v);
+            if self.world.edit_map(o, v) {
+                map_changed = true;
+            }
+        }
+        if map_changed {
+            self.sound(crate::audio::sfx::DOOR);
+            if out.messages.is_empty() {
+                self.state.say("Click! A hidden passage opens.");
+            }
         }
         if let Some(a) = out.teleport {
             self.state.area = Some(a as u8);
@@ -568,7 +577,7 @@ impl Game {
 
     /// A new game hour: at midnight people forget their greetings and
     /// grudges (`$267E`); every hour the spy check runs (`$2770`).
-    fn plot_hour(&mut self) {
+    pub(crate) fn plot_hour(&mut self) {
         let h = self.combat.hour() as u8;
         let Some(plot) = self.plot.as_mut() else {
             return;

@@ -342,8 +342,10 @@ impl Overworld {
     }
 
     /// A story map edit: byte `off` of `ALLDATA.CRN` (inside a map
-    /// piece's block layers) becomes `v`.
-    pub fn edit_map(&mut self, off: usize, v: u8) {
+    /// piece's block layers) becomes `v`. Returns whether a piece block
+    /// actually changed.
+    pub fn edit_map(&mut self, off: usize, v: u8) -> bool {
+        let mut changed = false;
         if let Some(b) = self.alldata.get_mut(off) {
             *b = v;
         }
@@ -352,9 +354,13 @@ impl Overworld {
             let start = pc.offset + 3;
             if off >= start && off < start + n * pc.layers.len() {
                 let (l, i) = ((off - start) / n, (off - start) % n);
-                pc.layers[l][i] = v;
+                if pc.layers[l][i] != v {
+                    pc.layers[l][i] = v;
+                    changed = true;
+                }
             }
         }
+        changed
     }
 
     /// Whether tile (tx, ty) lies in the last block row of its placement
@@ -481,6 +487,14 @@ impl Overworld {
     /// Inside a placement the tile comes from its map piece: layer 0 (the
     /// outside view, roofs) unless it is the building the player is in.
     pub fn tile(&self, tx: i64, ty: i64, inside: Option<Inside>) -> Option<u8> {
+        self.tile_with_bank(tx, ty, inside).map(|(t, _)| t)
+    }
+
+    /// Like [`Overworld::tile`], also returning whether the tile came from a
+    /// building map piece (whose tiles 64-127 belong to Bank B, even on
+    /// layer 0 of open-top keeps such as Ganestor's castle, the prison and
+    /// the temple).
+    pub fn tile_with_bank(&self, tx: i64, ty: i64, inside: Option<Inside>) -> Option<(u8, bool)> {
         let (w, h) = self.size();
         if tx < 0 || ty < 0 || tx >= (w / TILE) as i64 || ty >= (h / TILE) as i64 {
             return None;
@@ -494,9 +508,14 @@ impl Overworld {
             };
             let (lx, ly) = (tx as usize - p.x, ty as usize - p.y);
             let b = *pc.layers[layer].get((ly / 4) * pc.width + lx / 4)? as usize;
-            return self.blocks.get(b).map(|blk| blk[(ly % 4) * 4 + lx % 4]);
+            return self
+                .blocks
+                .get(b)
+                .map(|blk| (blk[(ly % 4) * 4 + lx % 4], true));
         }
-        world_tile_index(&self.alldata, tx as usize, ty as usize).ok()
+        world_tile_index(&self.alldata, tx as usize, ty as usize)
+            .ok()
+            .map(|t| (t, false))
     }
 
     /// Attribute of the tile at (tx, ty); off the map counts as blocked.
@@ -586,13 +605,13 @@ impl Overworld {
                         continue;
                     }
                 }
-                if let Some(t) = self.tile(tx, ty, inside) {
+                if let Some((t, from_piece)) = self.tile_with_bank(tx, ty, inside) {
                     self.draw_tile(
                         f,
                         t,
                         col * 8 - ox,
                         row * 8 - oy,
-                        inside.is_some() || dungeon,
+                        inside.is_some() || dungeon || from_piece,
                     );
                 }
             }

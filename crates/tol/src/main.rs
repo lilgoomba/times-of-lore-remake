@@ -4583,3 +4583,278 @@ mod playtest_fixes_2_tests {
         g.draw(&mut fw);
     }
 }
+
+#[cfg(test)]
+mod playtest_fixes_3_tests {
+    use super::*;
+
+    fn amiga_game(settings: Settings) -> Option<Game> {
+        let dir = std::env::var_os("TOL_AMIGA")?;
+        let amiga = tol_amiga::source::AmigaSource::open(Path::new(&dir)).expect("open TOL_AMIGA");
+        let world = Overworld::load(&amiga).expect("load Overworld");
+        Some(Game::new(world, &Args::default(), settings))
+    }
+
+    #[test]
+    fn ganestor_castle_north_uses_bank_b_outdoors_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Ganestor castle (slot 18, piece 7) covers x=1888..1952, y=1376..1424.
+        let (t, from_piece) = g
+            .world
+            .tile_with_bank(1920, 1396, None)
+            .expect("castle tile");
+        assert!(from_piece, "castle tile must report from_piece=true");
+        assert!(
+            (64..=127).contains(&t),
+            "castle courtyard tile {t} is in Bank B range 64..=127"
+        );
+        // Render outdoors north of Ganestor castle in 2x view; the inner
+        // courtyard must not contain bright Bank-A water blue (r=0, g>80, b>180).
+        g.settings.view = settings::View::Full2x;
+        g.state.inside = None;
+        g.player.x = 1920 * game::TILE_PX + 4;
+        g.player.y = 1372 * game::TILE_PX + 4;
+        let (cam_x, cam_y) = game::camera(
+            g.player.x,
+            g.player.y,
+            g.world.size().0 as i64,
+            g.world.size().1 as i64,
+            640,
+            400,
+        );
+        let mut f = Frame::new(640, 400);
+        g.world.render_view(cam_x, cam_y, None, false, &mut f);
+        // Compare the rendered courtyard region outdoors against rendering
+        // the exact same layer 0 with Bank B (inside building 18, layer 0).
+        let p18_idx = g
+            .world
+            .placements
+            .list
+            .iter()
+            .position(|p| p.slot == 18)
+            .expect("building 18");
+        let mut f_bank_b = Frame::new(640, 400);
+        g.world.render_view(
+            cam_x,
+            cam_y,
+            Some(Inside {
+                placement: p18_idx,
+                layer: 0,
+            }),
+            false,
+            &mut f_bank_b,
+        );
+        for y in 260..390 {
+            for x in 200..440 {
+                let i = (y * f.w + x) * 3;
+                assert_eq!(
+                    &f.px[i..i + 3],
+                    &f_bank_b.px[i..i + 3],
+                    "Ganestor castle courtyard pixel ({x},{y}) outdoors must match Bank B"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ganestor_lake_has_no_green_square_on_map_with_amiga_files() {
+        let Some(g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let ov = map::Overview::build(&g.world);
+        let water = map::Terrain::Water.colour();
+        let grass = map::Terrain::Grass.colour();
+        let forest = map::Terrain::Forest.colour();
+        // The middle of the lake west of Ganestor (around x=1650..1725, y=1270..1350).
+        let mut green = 0usize;
+        let mut total = 0usize;
+        for y in 1270..1350 {
+            for x in 1650..1725 {
+                total += 1;
+                let c = ov.at(x, y);
+                if c == grass || c == forest {
+                    green += 1;
+                }
+                assert_eq!(c, water, "lake middle ({x},{y}) must be water, got {c:?}");
+            }
+        }
+        assert!(total > 0 && green == 0);
+    }
+
+    #[test]
+    fn ganestor_inn_basement_lever_triggers_secret_door_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let p36_idx = g
+            .world
+            .placements
+            .list
+            .iter()
+            .position(|p| p.slot == 36)
+            .expect("building 36");
+        let p36 = g.world.placements.list[p36_idx];
+        let (bx, by) = (p36.x as i64, p36.y as i64);
+        // Place player in Ganestor inn basement (layer 2) just south of lever at (23, 3).
+        g.state.inside = Some(Inside {
+            placement: p36_idx,
+            layer: 2,
+        });
+        g.player.x = (bx + 23) * game::TILE_PX + 4;
+        g.player.y = (by + 5) * game::TILE_PX + 4;
+
+        // Snapshot layer 2 tiles before bumping the lever.
+        let before: Vec<u8> = (0..32)
+            .flat_map(|ly| (0..32).map(move |lx| (lx, ly)))
+            .map(|(lx, ly)| g.world.piece_tile(p36_idx, 2, lx, ly).unwrap())
+            .collect();
+
+        // Walk up to bump the lever at local (23, 3).
+        for _ in 0..25 {
+            g.tick(Input { dx: 0, dy: -1 });
+        }
+
+        let after: Vec<u8> = (0..32)
+            .flat_map(|ly| (0..32).map(move |lx| (lx, ly)))
+            .map(|(lx, ly)| g.world.piece_tile(p36_idx, 2, lx, ly).unwrap())
+            .collect();
+
+        assert_ne!(
+            before, after,
+            "bumping the lever in Ganestor inn basement must open the secret passage"
+        );
+        // Verify the secret stairs down (Attr::StairsDown) now exist in layer 2.
+        let has_stairs_down = (0..32).any(|ly| {
+            (0..32).any(|lx| {
+                tol_amiga::maps::Attr::from_value(g.world.attr(
+                    bx + lx as i64,
+                    by + ly as i64,
+                    g.state.inside,
+                )) == tol_amiga::maps::Attr::StairsDown
+            })
+        });
+        assert!(
+            has_stairs_down,
+            "secret passage stairs down must appear after pulling the basement lever"
+        );
+    }
+
+    #[test]
+    fn wait_until_night_and_day_command_menu_with_amiga_files() {
+        let Some(mut g) = amiga_game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        assert!(!g.combat.night(), "new game starts during daytime");
+        // Command menu shows "Wait until night" during daytime in Remastered.
+        g.open_menu(Page::Command);
+        let idx = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .position(|it| it.label == "Wait until night")
+            .expect("Command menu must include 'Wait until night'");
+        g.menu.stack.last_mut().unwrap().sel = idx;
+        g.menu_nav(menu::Nav::Confirm);
+        assert!(g.combat.night(), "should now be night");
+        assert_eq!(g.combat.hour(), 13, "nightfall starts at hour 13");
+        assert_eq!(
+            g.state.message.as_ref().map(|(m, _)| m.as_str()),
+            Some("You wait until nightfall.")
+        );
+
+        // Verify the Ganestor spy (slot 0x22) is active/unmaskable at night
+        // right after using "Wait until night" (hour 13).
+        let spy_i = g.people.by_slot(0x22).expect("spy slot 0x22");
+        let spy_pos_night = (g.people.list[spy_i].x, g.people.list[spy_i].y);
+        assert!(
+            g.combat.night() && g.combat.hour() == 13,
+            "waiting until night lands at hour 13 (spy at {spy_pos_night:?})"
+        );
+        // Verify the Ganestor spy quest: learn "Spying" from the Warden,
+        // wait until night, and confirm the spy unmasks when asked about Spying.
+        {
+            use tol_amiga::story as st;
+            let mut g2 = amiga_game(Settings::default()).unwrap();
+            let k_hk = g2
+                .people
+                .keywords
+                .iter()
+                .position(|k| k == "High King")
+                .unwrap_or_else(|| {
+                    g2.people.keywords.push("High King".into());
+                    g2.people.keywords.len() - 1
+                });
+            g2.do_say(0x35, menu::Say::Ask(k_hk));
+            let conf_slot = g2
+                .items
+                .pack
+                .iter()
+                .copied()
+                .find(|&s| items::base_type(g2.items.slots[s].ty) == st::CONFESSION)
+                .expect("confession");
+            g2.do_pick(menu::Pick::GiveTo(conf_slot), 0x24);
+            let k_spy = g2
+                .people
+                .keywords
+                .iter()
+                .position(|k| k == "Spying")
+                .expect("learned Spying");
+            g2.wait_until_change();
+            g2.do_say(0x22, menu::Say::Ask(k_spy));
+            assert!(
+                g2.plot.as_ref().unwrap().hostile_on_sight(0x22),
+                "spy must unmask when asked about Spying after Wait until night (hour {})",
+                g2.combat.hour()
+            );
+        }
+        g.open_menu(Page::Command);
+        assert!(
+            g.menu
+                .top()
+                .unwrap()
+                .items
+                .iter()
+                .any(|it| it.label == "Wait until day"),
+            "Command menu must show 'Wait until day' at night"
+        );
+
+        // Select "Wait until day" via menu navigation.
+        let day_idx = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .position(|it| it.label == "Wait until day")
+            .unwrap();
+        g.menu.stack.last_mut().unwrap().sel = day_idx;
+        g.menu_nav(menu::Nav::Confirm);
+        assert!(!g.combat.night(), "should now be daytime");
+        assert_eq!(g.combat.hour(), 3, "daybreak starts at hour 3");
+        assert_eq!(
+            g.state.message.as_ref().map(|(m, _)| m.as_str()),
+            Some("You wait until daybreak.")
+        );
+
+        // Classic mode keeps the original command menu without the QoL wait entry.
+        g.settings = g.settings.with_classic_rules();
+        g.open_menu(Page::Command);
+        assert!(
+            !g.menu
+                .top()
+                .unwrap()
+                .items
+                .iter()
+                .any(|it| it.label.starts_with("Wait until")),
+            "Classic mode should not show Wait until night/day"
+        );
+    }
+}
