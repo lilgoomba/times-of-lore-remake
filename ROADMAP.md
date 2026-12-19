@@ -108,7 +108,7 @@ Each step is checked against the Amiga original running in an emulator.
   (last used pad drives, auto-pause when unplugged), the community
   controller database in the AppImage, stick dead zone, rumble, button
   prompts per pad family
-- [x] **Map screen** ([docs/map.md](docs/map.md)): M or RT opens a map
+- [x] **Map screen** ([docs/map.md](docs/map.md)): M or the controller's Back button opens a map
   drawn from the player's tiles, with the player, place labels, zoom and
   pan, the current quest's location and a one-line objective, inside
   views of buildings and dungeons, and an optional explored-only reveal

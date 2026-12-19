@@ -10,7 +10,7 @@ tables); nothing is stored in the repository or the downloads.
 
 | | Keyboard | Controller |
 |---|---|---|
-| Open / close | **M** (`map_key` in `settings.ini`) | **RT** by default (`pad_map`; Settings > Controller > "Pad: map") |
+| Open / close | **M** (`map_key` in `settings.ini`) | **Back** (Select / View / Share) by default (`pad_map`; Settings > Controller > "Pad: map") |
 | Close | Esc, P, Return or Tab | B, Start, or the map button |
 | Zoom out / in | `-` / `+` (`=`) | LB / RB |
 | Pan | arrow keys (or WASD) | D-pad or left stick |
@@ -47,6 +47,26 @@ each tile and sorted into terrain colours: water blue, desert sand,
 roads light grey, mountains grey, forest dark green, grass green. Tiles
 west of x 256 of the outdoor map hold the dungeons and are not part of
 the land, so the whole-world view shows x 256-2048 by y 0-1536.
+
+The outdoor map is stored as a tree of blocks, and the blocks outside
+the land you can walk to (past the western sea, behind the mountains to
+the north, east and south) point at reused or unused data. Drawn as they
+are, the western sea and the east would be a jumble of land, roads and
+rooms, and the north-east and east would have blocky copied patches.
+The overview leaves these unseen areas out: it finds the land you can
+walk to, keeps everything within 24 tiles of it (the shores and the
+mountain rim), and paints the unreachable areas beyond that by where
+they lie. Areas that reach the west edge become open sea, and areas that
+reach the north, east or south edge become plain border land. Mountain
+and rock that join the rim around the land stay as they are, and so do
+enclosed areas such as the middle of lakes. When the view is shrunk
+(the whole world and 4 tiles per pixel), each screen pixel is the
+average of the tiles it covers, so forests and shores stay even instead
+of speckled.
+
+The generated overview is the fallback when no picture of the
+illustrated map is found, or when `map_style = generated` (or V / LT on
+the map) is chosen.
 
 Three zoom levels: the whole world, 4 tiles per pixel and 2 tiles per
 pixel, the closer ones centred on you. The white marker is you; its

@@ -27,7 +27,7 @@ player expects:
   or CRT-style filters.
 - **Quality-of-life from the NES version**, picked from
   [docs/nes-qol.md](docs/nes-qol.md).
-- **Map screen** (Remastered): M or the controller's RT opens a map of
+- **Map screen** (Remastered): M or the controller's Back button opens a map of
   the world with where you are and where the current quest leads
   ([docs/map.md](docs/map.md)). The overworld can show the original
   illustrated map, read from your own files: the `Map` picture of a
@@ -161,7 +161,8 @@ Nintendo pads use their own labels (A, B, X, Y, -, +, L, R).
 | Space / Left Ctrl | A | attack: strike the first monster up to 2 tiles in front |
 | Return / Tab | B | command menu (talk, examine, inventory, drop, take, use, give, game options) |
 | Esc / P | Start (Menu) | pause: resume, save, load, fast travel, settings, quit to main menu, quit |
-| | Back (View) | inventory |
+| | Back (View) | map |
+| | RT | inventory |
 | | X | talk |
 | | Y | take |
 | F5 / F9 | LB / RB | quick save / quick load |

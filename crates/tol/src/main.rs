@@ -3324,4 +3324,80 @@ mod map_tests {
             g.map = None;
         }
     }
+    /// With the real game files (ADF or WHDLoad): the generated overview
+    /// cleans up the areas the player can never reach, and keeps the land.
+    #[test]
+    fn generated_overview_is_clean_with_amiga_files() {
+        let Some(g) = game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let ov = map::Overview::build(&g.world);
+
+        let water = map::Terrain::Water.colour();
+        let border = [112, 106, 100];
+        let frac = |x0: i64, y0: i64, x1: i64, y1: i64, c: [u8; 3]| {
+            let (mut n, mut k) = (0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    n += 1;
+                    k += usize::from(ov.at(x, y) == c);
+                }
+            }
+            k as f64 / n as f64
+        };
+        // South-west ocean and the strip along the west edge: sea.
+        assert!(frac(300, 1100, 420, 1450, water) > 0.97, "south-west sea");
+        assert!(frac(256, 560, 300, 700, water) > 0.9, "west sea");
+        // North-east corner, east of the prison, south-east corner: border land.
+        assert!(frac(1700, 20, 2030, 90, border) > 0.9, "north-east");
+        assert!(frac(1980, 600, 2047, 1000, border) > 0.9, "east edge");
+        // South-east: the mountain rim south of Ganestor, no stray terrain.
+        let rocky = |x0: i64, y0: i64, x1: i64, y1: i64| {
+            let (mut n, mut k) = (0usize, 0usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    n += 1;
+                    let c = ov.at(x, y);
+                    k += usize::from(
+                        c == border
+                            || c == map::Terrain::Mountain.colour()
+                            || c == map::Terrain::Rock.colour(),
+                    );
+                }
+            }
+            k as f64 / n as f64
+        };
+        assert!(rocky(1980, 1460, 2047, 1535) > 0.95, "south-east");
+        // The west edge south of the northern mountains is all sea, the
+        // east edge between the north-east and the south-east is all
+        // mountain or border land.
+        for y in 500..1500 {
+            let c = ov.at(256, y);
+            assert!(
+                c == water
+                    || c == map::Terrain::Shallow.colour()
+                    || c == map::Terrain::Sand.colour(),
+                "west edge 256,{y}: {c:?}"
+            );
+        }
+        for y in 150..1350 {
+            let c = ov.at(2047, y);
+            assert!(
+                c == border
+                    || c == map::Terrain::Mountain.colour()
+                    || c == map::Terrain::Rock.colour(),
+                "east edge 2047,{y}: {c:?}"
+            );
+        }
+        // The playable land keeps its own terrain: grass and forest near
+        // Eralan, the desert, the western sea next to the coast.
+        let near_land = frac(560, 640, 760, 760, water);
+        assert!(
+            near_land < 0.3,
+            "land near Eralan turned to water: {near_land}"
+        );
+        let desert = map::Terrain::Desert.colour();
+        assert!(frac(1150, 1050, 1400, 1200, desert) > 0.3, "desert");
+    }
 }

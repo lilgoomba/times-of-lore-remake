@@ -2,7 +2,7 @@
 //! world drawn small from the player's own tiles, where the hero is, and
 //! where the current quest leads (docs/map.md).
 //!
-//! M (keyboard) or the map button (right trigger by default) opens and
+//! M (keyboard) or the map button (Back by default) opens and
 //! closes it; the game stands still meanwhile. LB/RB or -/+ change the
 //! zoom, the D-pad, stick or arrow keys pan, and B, Esc or Start close it.
 
@@ -563,27 +563,214 @@ pub struct Overview {
     pub px: Vec<[u8; 3]>,
 }
 
+/// How far beyond the land the player can walk (in tiles) the terrain is
+/// kept as it is: the shore, the mountain rim and whatever the game's
+/// camera could show.
+pub const KEEP_MARGIN: u16 = 24;
+
+/// Cleans up the parts of the outdoor map that the player can never
+/// reach or see. The outdoor world is a tree of blocks, and the blocks
+/// outside the playable land (past the western sea, behind the northern,
+/// eastern and southern mountains) point at reused or unused data: the
+/// western sea and the east are a jumble of land, roads and rooms, and
+/// the north-east and east have blocky copied patches. Those areas are
+/// found from reachability, not from fixed positions:
+///
+/// 1. flood-fill the tiles the player can walk on, starting in the
+///    middle of the land;
+/// 2. keep everything within [`KEEP_MARGIN`] tiles of that land (shores,
+///    mountain rims);
+/// 3. split the rest into connected areas; an area that touches the
+///    west edge is the western sea, one that touches the north, east or
+///    south edge is border land, and an enclosed one (the middle of a
+///    lake) is kept;
+/// 4. in the western sea everything becomes water, in the border land
+///    everything becomes mountain, except mountain and rock that joins
+///    up with the mountain rim around the land.
+fn clean_unseen(
+    px: &mut [[u8; 3]],
+    terrain: &[Terrain],
+    walk: &[bool],
+    width: usize,
+    height: usize,
+) {
+    let x0 = LAND_X0 as usize;
+    let idx = |x: usize, y: usize| y * width + x;
+    // 1. Reachable land.
+    let mut seen = vec![false; width * height];
+    let mut queue = std::collections::VecDeque::new();
+    let (cx, cy) = (1150usize, 760usize);
+    'seed: for r in 0..200usize {
+        for y in cy.saturating_sub(r)..(cy + r).min(height) {
+            for x in cx.saturating_sub(r)..(cx + r).min(width) {
+                if x >= x0 && walk[idx(x, y)] {
+                    seen[idx(x, y)] = true;
+                    queue.push_back((x, y));
+                    break 'seed;
+                }
+            }
+        }
+    }
+    if queue.is_empty() {
+        return;
+    }
+    let neighbours = |x: usize, y: usize| {
+        let mut n = [(0usize, 0usize); 4];
+        let mut k = 0;
+        if x > x0 {
+            n[k] = (x - 1, y);
+            k += 1;
+        }
+        if x + 1 < width {
+            n[k] = (x + 1, y);
+            k += 1;
+        }
+        if y > 0 {
+            n[k] = (x, y - 1);
+            k += 1;
+        }
+        if y + 1 < height {
+            n[k] = (x, y + 1);
+            k += 1;
+        }
+        (n, k)
+    };
+    while let Some((x, y)) = queue.pop_front() {
+        let (n, k) = neighbours(x, y);
+        for &(nx, ny) in &n[..k] {
+            let j = idx(nx, ny);
+            if walk[j] && !seen[j] {
+                seen[j] = true;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    // 2. Distance (in steps) from the reachable land.
+    let mut dist = vec![u16::MAX; width * height];
+    for i in 0..width * height {
+        if seen[i] {
+            dist[i] = 0;
+            queue.push_back((i % width, i / width));
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        let d = dist[idx(x, y)];
+        if d >= KEEP_MARGIN {
+            continue;
+        }
+        let (n, k) = neighbours(x, y);
+        for &(nx, ny) in &n[..k] {
+            let j = idx(nx, ny);
+            if dist[j] > d + 1 {
+                dist[j] = d + 1;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let far = |i: usize| dist[i] > KEEP_MARGIN;
+    // Mountain and rock joined to the rim around the land (8-connected).
+    let rocky = |i: usize| matches!(terrain[i], Terrain::Mountain | Terrain::Rock);
+    let mut keep = vec![false; width * height];
+    for y in 0..height {
+        for x in x0..width {
+            let i = idx(x, y);
+            if rocky(i) && !far(i) {
+                keep[i] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        for dy in -1i64..=1 {
+            for dx in -1i64..=1 {
+                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                if nx < x0 as i64 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
+                    continue;
+                }
+                let j = idx(nx as usize, ny as usize);
+                if rocky(j) && !keep[j] {
+                    keep[j] = true;
+                    queue.push_back((nx as usize, ny as usize));
+                }
+            }
+        }
+    }
+    // 3. Connected areas of the far tiles.
+    let mut comp = vec![false; width * height];
+    for sy in 0..height {
+        for sx in x0..width {
+            let s = idx(sx, sy);
+            if !far(s) || comp[s] {
+                continue;
+            }
+            let mut cells = Vec::new();
+            let mut west = false;
+            let mut edge = false;
+            comp[s] = true;
+            queue.push_back((sx, sy));
+            while let Some((x, y)) = queue.pop_front() {
+                cells.push(idx(x, y));
+                west |= x == x0;
+                edge |= y == 0 || y + 1 == height || x + 1 == width;
+                let (n, k) = neighbours(x, y);
+                for &(nx, ny) in &n[..k] {
+                    let j = idx(nx, ny);
+                    if far(j) && !comp[j] {
+                        comp[j] = true;
+                        queue.push_back((nx, ny));
+                    }
+                }
+            }
+            if !west && !edge {
+                continue; // enclosed: a lake, kept
+            }
+            // 4.
+            for i in cells {
+                if keep[i] {
+                    continue;
+                }
+                px[i] = if west {
+                    Terrain::Water.colour()
+                } else {
+                    BORDER_COLOUR
+                };
+            }
+        }
+    }
+}
+
+/// Colour of the border land beyond the mountains.
+const BORDER_COLOUR: [u8; 3] = [112, 106, 100];
+
 impl Overview {
     pub fn build(w: &Overworld) -> Overview {
-        let mut px = vec![[0u8; 3]; 2048 * LAND_H as usize];
+        let (width, height) = (2048usize, LAND_H as usize);
+        let mut px = vec![[0u8; 3]; width * height];
+        let mut terrain = vec![Terrain::Grass; width * height];
+        let mut walk = vec![false; width * height];
         for y in 0..LAND_H {
             for x in 0..2048i64 {
                 let dungeon = x < LAND_X0;
                 let t = w.tile(x, y, None).unwrap_or(0);
-                let c = if dungeon {
+                let i = (y * 2048 + x) as usize;
+                if dungeon {
                     // The dungeons, as stored, with the dungeon tiles.
                     let c = w.tile_colour(t, true);
-                    [
+                    px[i] = [
                         (c[0] as u16 * 3 / 4) as u8,
                         (c[1] as u16 * 3 / 4) as u8,
                         (c[2] as u16 * 3 / 4) as u8,
-                    ]
+                    ];
                 } else {
-                    Terrain::classify(w.tile_colour(t, false), w.tile_solid(t)).colour()
-                };
-                px[(y * 2048 + x) as usize] = c;
+                    let solid = w.tile_solid(t);
+                    let tr = Terrain::classify(w.tile_colour(t, false), solid);
+                    terrain[i] = tr;
+                    px[i] = tr.colour();
+                    walk[i] = !solid;
+                }
             }
         }
+        clean_unseen(&mut px, &terrain, &walk, width, height);
         Overview { px }
     }
 
@@ -1005,6 +1192,31 @@ impl Game {
                             (acc[1] / (n * n) as u32) as u8,
                             (acc[2] / (n * n) as u32) as u8,
                         ]
+                    } else if scale > 1.5 {
+                        // Shrunk: average the tiles this pixel covers, so
+                        // forests and shores stay even instead of speckled.
+                        let x0 = (origin.0 + sx as f64 * scale).floor() as i64;
+                        let x1 = (origin.0 + (sx + 1) as f64 * scale).floor() as i64;
+                        let y0 = (origin.1 + sy as f64 * scale).floor() as i64;
+                        let y1 = (origin.1 + (sy + 1) as f64 * scale).floor() as i64;
+                        let mut acc = [0u32; 3];
+                        let mut n = 0u32;
+                        for ty in y0..y1.max(y0 + 1) {
+                            for tx in x0..x1.max(x0 + 1) {
+                                if !(LAND_X0..2048).contains(&tx) || !(0..LAND_H).contains(&ty) {
+                                    continue;
+                                }
+                                let c = ov.at(tx, ty);
+                                for k in 0..3 {
+                                    acc[k] += c[k] as u32;
+                                }
+                                n += 1;
+                            }
+                        }
+                        if n == 0 {
+                            continue;
+                        }
+                        [(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8]
                     } else {
                         ov.at(tx, ty)
                     };
@@ -1224,7 +1436,7 @@ impl Game {
                     .pad
                     .get(crate::pad::Action::Map)
                     .first()
-                    .map_or("RT".to_string(), |&b| fam.label(b).to_string())
+                    .map_or("Back".to_string(), |&b| fam.label(b).to_string())
             }
         };
         let zoom = match self.device {

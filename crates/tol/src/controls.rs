@@ -283,8 +283,25 @@ mod tests {
         g.pad_button(Button::A);
         assert!(g.intro.is_none() && !g.title);
         assert_eq!(g.character, 2);
-        // Play: Back shows the inventory, X talks, Y takes.
+        // Play: Back opens the map and closes it again, RT shows the
+        // inventory, X talks, Y takes.
+        assert!(g.map.is_none());
         g.pad_button(Button::Back);
+        assert!(g.map.is_some(), "Back opens the map");
+        g.pad_button(Button::Back);
+        assert!(g.map.is_none(), "Back closes the map");
+        g.state.message = None;
+        g.pad_button(Button::RightTrigger);
+        assert!(
+            g.state
+                .message
+                .as_ref()
+                .is_some_and(|(m, _)| m.starts_with("Gold")),
+            "RT shows the inventory: {:?}",
+            g.state.message
+        );
+        assert!(g.map.is_none(), "RT is not the map any more");
+        g.state.message = None;
         g.pad_button(Button::X);
         g.menu.close();
         g.pad_button(Button::Y);

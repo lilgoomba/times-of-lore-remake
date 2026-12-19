@@ -20,16 +20,16 @@ labelled A as A), - and +, L and R.
 | A | attack | select | `pad_attack = a` |
 | B | command icon bar | back | `pad_command = b` |
 | Start (Menu) | pause / game options | back | `pad_pause = start` |
-| Back (View) | inventory | | `pad_inventory = back` |
+| Back (View) | map | close the map | `pad_map = back` |
 | X | talk | | `pad_talk = x` |
 | Y | take | | `pad_take = y` |
 | LB | quick save | change a value (like Left) | `pad_quick_save = leftshoulder` |
 | RB | quick load | change a value (like Right) | `pad_quick_load = rightshoulder` |
-| RT | map | close the map | `pad_map = righttrigger` |
+| RT | inventory | | `pad_inventory = righttrigger` |
 | LT | (free) | | bind with `lefttrigger` |
 
 On the map: LB/RB zoom out/in, D-pad or left stick pan, A switches
-between the inside view and the overworld, and RT, B or Start close it
+between the inside view and the overworld, and Back, B or Start close it
 ([map.md](map.md)).
 
 The intro: A next page, B or Start skips to the hero choice (and from

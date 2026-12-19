@@ -68,5 +68,5 @@ manual" below).
 
 ## Remastered extra: the map screen
 
-Not from the NES version: a map opened with M or RT that shows where you
+Not from the NES version: a map opened with M or the controller's Back button that shows where you
 are and where the current quest leads. See [map.md](map.md).

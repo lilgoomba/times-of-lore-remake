@@ -132,20 +132,20 @@ pub struct Bindings {
 
 impl Default for Bindings {
     /// A attack, B command menu, Start pause (the NES layout), Back
-    /// (View / Share / -) inventory, X talk, Y take, the shoulders quick
-    /// save and quick load. The triggers are free.
+    /// (View / Share / -) map, RT inventory, X talk, Y take, the shoulders
+    /// quick save and quick load. LT is free.
     fn default() -> Bindings {
         use Button as B;
         let d = |a| match a {
             Action::Attack => vec![B::A],
             Action::Command => vec![B::B],
             Action::Pause => vec![B::Start],
-            Action::Inventory => vec![B::Back],
+            Action::Inventory => vec![B::RightTrigger],
             Action::Talk => vec![B::X],
             Action::Take => vec![B::Y],
             Action::QuickSave => vec![B::LeftShoulder],
             Action::QuickLoad => vec![B::RightShoulder],
-            Action::Map => vec![B::RightTrigger],
+            Action::Map => vec![B::Back],
         };
         Bindings {
             list: ACTIONS.iter().map(|&(a, _, _)| (a, d(a))).collect(),
@@ -469,7 +469,10 @@ mod tests {
         assert_eq!(b.action(Button::A), Some(Action::Attack));
         assert_eq!(b.action(Button::B), Some(Action::Command));
         assert_eq!(b.action(Button::Start), Some(Action::Pause));
-        assert_eq!(b.action(Button::Back), Some(Action::Inventory));
+        assert_eq!(b.action(Button::Back), Some(Action::Map));
+        assert_eq!(b.value(Action::Map), "back");
+        assert_eq!(b.action(Button::RightTrigger), Some(Action::Inventory));
+        assert_eq!(b.value(Action::Inventory), "righttrigger");
         assert_eq!(b.action(Button::LeftShoulder), Some(Action::QuickSave));
         assert_eq!(b.action(Button::RightShoulder), Some(Action::QuickLoad));
         assert_eq!(b.action(Button::LeftTrigger), None);
