@@ -124,6 +124,16 @@ attacks (`$53AA` state), so each press gives at most one attack
 is drawn as the star cell for two of its updates. The 8-tick duration
 in `tol` is a **[guess]**.
 
+**Hit star drawn over the creature [tol]:** on the Amiga (ADF and
+WHDLoad alike) the drawing code puts the star cell `$5E` *in place of*
+the creature: `$2440` for a person whose `$11734` is set, `$25F6` for a
+monster whose `$12478` is set. So a creature that takes several hits
+vanishes for a moment on every hit and comes back. `tol` draws the
+creature's own sprite as usual and the star on top of it, for monsters
+and for placed people (people hit by a blow or a thrown weapon now
+show the star too; `tol` did not draw it for them before). The star
+lasts two of the creature's updates, as on the Amiga.
+
 ## Monsters
 
 There are up to 8 monsters (ids `0x10 + i`). Their arrays are:

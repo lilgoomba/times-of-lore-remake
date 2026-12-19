@@ -260,3 +260,16 @@ this drain (see [dungeons.md](dungeons.md#traps)).
     reacting to the crime (`$427E`, `$53BA`) are not built yet.
 - **Daytime townsfolk spawned as monsters:** these follow
   [combat.md](combat.md).
+
+**Thrown weapons [code]:** on the Amiga a thrown dagger or axe checks
+the occupant of each tile it reaches (`$5D4E` → `$6B96`), and the hit
+(`$4032`) goes to a monster (ids `$10`–`$7F`, `$4076`) or to a placed
+person (ids `$80` and up, `$427E`). `tol` used to check only monsters,
+so a thrown dagger or axe flew through the orcs of the orc camp, the
+chieftain, guards and other placed people. Now it stops on a placed
+person and strikes them as a melee blow does: 1 hit point off (`$112B4`
+is their hit points; the camp orcs and the chieftain have 5), the hit
+star, and they turn hostile. With `protect_townspeople` on, a
+townsperson who is not fighting is not hurt, as with a melee blow, but
+the weapon still stops there. The axe then flies back; the dagger
+returns (Remastered) or drops where it hit (Classic).

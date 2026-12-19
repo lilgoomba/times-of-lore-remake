@@ -6,6 +6,9 @@
 
 use crate::game::{self, Facing, Player};
 use crate::items::{self, base_type, Effect, Flight, Taken, ThrowRules};
+
+/// How long the hit star stays on a struck person (`$11734` = 2).
+const PERSON_FLASH: u8 = 2;
 use crate::menu::{Action, Item, Page, Pick, Say};
 use crate::npcs::{Memory, People, INNKEEPER};
 use crate::world::{Frame, Inside};
@@ -775,6 +778,14 @@ impl Game {
         }
         let mut rng = self.combat.rng;
         if update {
+            // The hit star on a person lasts two of its updates, as the
+            // Amiga counts it down (`$2444`).
+            let group = (passes % crate::npcs::PEOPLE_PER_PASS) as usize;
+            for p in self.people.list.iter_mut() {
+                if p.slot / crate::npcs::SLOTS_PER_PASS == group {
+                    p.flash = p.flash.saturating_sub(1);
+                }
+            }
             let hour = self.combat.hour() as u8;
             let ground = PeopleGround {
                 world: &self.world,
@@ -824,6 +835,7 @@ impl Game {
             let world = &self.world;
             let inside = self.state.inside;
             let dungeon = self.state.dungeon.is_some();
+            let mut person_tile = None;
             let flight = self.items.step_thrown(
                 rules,
                 self.player.tile(),
@@ -835,10 +847,18 @@ impl Game {
                         events.extend(ev);
                         true
                     }
-                    None => false,
+                    None => {
+                        person_tile = Some((x, y));
+                        false
+                    }
                 },
             );
             self.combat_events(events);
+            if let (Some((x, y)), false) = (person_tile, matches!(flight, Flight::Stuck)) {
+                if self.thrown_hits_person(x, y, b, f) {
+                    self.stop_thrown_on_person(rules, b, f);
+                }
+            }
             match flight {
                 Flight::Stuck => self.state.say("The axe sticks fast in the tree."),
                 Flight::Landed | Flight::Returned | Flight::Flying => {}
@@ -900,6 +920,7 @@ impl Game {
                 self.state
                     .say(format!("You hold back from striking the {who}."));
             } else if self.plot_hit(slot) {
+                self.people.list[i].flash = PERSON_FLASH;
                 if self.people.list[i].gone {
                     self.state.say(format!("You strike down the {who}!"));
                 } else if self.state.message.is_none() {
@@ -913,6 +934,75 @@ impl Game {
         }
         if self.items.throw(tx, ty, dx, dy) {
             self.sound(audio::sfx::THROW);
+        }
+    }
+
+    /// A thrown dagger or axe reaching tile (x, y): a person there is
+    /// struck as by a melee blow (`$5D4E` → `$6B96` finds the occupant,
+    /// `$4032` sends people, ids `$80` and up, to `$427E`). A
+    /// townsperson is spared while Protect townsfolk is on and they are
+    /// not fighting, as with a melee blow. Returns whether someone was
+    /// there, so the weapon stops.
+    fn thrown_hits_person(&mut self, x: i64, y: i64, b: i16, f: i16) -> bool {
+        let Some(i) = self
+            .people
+            .list
+            .iter()
+            .position(|p| p.here(b, f) && (x - p.x - 1).abs() <= 1 && (y - p.y - 1).abs() <= 1)
+        else {
+            return false;
+        };
+        let slot = self.people.list[i].slot;
+        let who = self.people.name(slot);
+        let fighting = self.plot.as_ref().is_some_and(|p| p.fighting(slot));
+        if self.settings.protect_townspeople && !fighting {
+            if self.state.message.is_none() {
+                self.state
+                    .say(format!("You hold back from striking the {who}."));
+            }
+            return true;
+        }
+        if self.plot_hit(slot) {
+            self.people.list[i].flash = PERSON_FLASH;
+            if self.people.list[i].gone {
+                self.state.say(format!("You strike down the {who}!"));
+            } else if self.state.message.is_none() {
+                self.state.say(format!("You strike the {who}."));
+            }
+        } else {
+            self.people.list[i].gone = true;
+            self.state.say(format!("You strike down the {who}!"));
+        }
+        true
+    }
+
+    /// A thrown weapon that reached a person stops there: the axe turns
+    /// back, the dagger comes back (Remastered) or lands on that tile.
+    fn stop_thrown_on_person(&mut self, rules: ThrowRules, b: i16, f: i16) {
+        let Some(mut t) = self.items.thrown else {
+            return;
+        };
+        if t.returning {
+            return;
+        }
+        let axe = crate::items::base_type(self.items.slots[t.slot].ty) == crate::items::AXE;
+        if axe {
+            t.returning = true;
+            self.items.thrown = Some(t);
+        } else if rules.dagger_returns {
+            self.items.thrown = None;
+            let s = &mut self.items.slots[t.slot];
+            s.owner = tol_amiga::objects::OWNER_PLAYER;
+            s.x = -1;
+            self.items.pack.push(t.slot);
+        } else {
+            self.items.thrown = None;
+            let s = &mut self.items.slots[t.slot];
+            s.owner = tol_amiga::objects::OWNER_MAP;
+            s.x = t.x as i16;
+            s.y = t.y as i16;
+            s.building = b;
+            s.layer = f;
         }
     }
 
@@ -972,6 +1062,15 @@ impl Game {
         }
     }
 
+    /// The hit star (cell `$5E`), centred on a body whose centre is at
+    /// screen (`mx`, `bottom` = its feet line), drawn over the body.
+    pub(crate) fn draw_strike(&self, f: &mut Frame, mx: i64, bottom: i64) {
+        if let Some(s) = self.world.cells.get(crate::combat::STAR_CELL) {
+            self.world
+                .draw_sprite(f, s, mx - s.w as i64 / 2, bottom - s.bottom() as i64, false);
+        }
+    }
+
     /// One person.
     pub(crate) fn draw_person(&self, f: &mut Frame, i: usize, cx: i64, cy: i64) {
         let p = self.people.list[i];
@@ -993,6 +1092,11 @@ impl Game {
                 bottom - cy - s.bottom() as i64,
                 false,
             );
+        }
+        if p.flash > 0 {
+            let mx = (p.x + 1) * game::TILE_PX + 4 + p.sub.0 as i64;
+            let bottom = (p.y + 3) * game::TILE_PX + p.sub.1 as i64;
+            self.draw_strike(f, mx - cx, bottom - cy);
         }
     }
 

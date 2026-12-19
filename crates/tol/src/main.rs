@@ -1347,6 +1347,9 @@ impl Game {
                         let sx = mx - cx - s.w as i64 / 2;
                         let sy = bottom - cy - s.bottom() as i64;
                         self.world.draw_sprite(f, s, sx, sy, false);
+                        if m.struck() {
+                            self.draw_strike(f, mx - cx, bottom - cy);
+                        }
                     }
                 }
             }
@@ -3106,6 +3109,238 @@ mod tests {
         assert_eq!(sprite_cell(Facing::Right, 7), (9, false));
         assert_eq!(sprite_cell(Facing::Left, 23), (15, false));
         assert_eq!(sprite_cell(Facing::Up, 24), (4, false));
+    }
+}
+
+#[cfg(test)]
+mod combat_fix_tests {
+    use super::*;
+
+    fn load(settings: Settings) -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        Some(g)
+    }
+
+    fn hp(g: &Game, slot: usize) -> u8 {
+        g.plot
+            .as_ref()
+            .unwrap()
+            .m
+            .slot8(tol_amiga::story::adf::ALIVE, slot)
+    }
+
+    fn give(g: &mut Game, ty: u8) {
+        if g.items.has(ty) {
+            return;
+        }
+        let s = g
+            .items
+            .slots
+            .iter()
+            .position(|s| {
+                items::base_type(s.ty) == ty && s.owner != tol_amiga::objects::OWNER_PLAYER
+            })
+            .expect("item in the world");
+        g.items.slots[s].owner = tol_amiga::objects::OWNER_PLAYER;
+        g.items.slots[s].x = -1;
+        g.items.pack.push(s);
+    }
+
+    /// Stand south of the northern orc (slot 65) of the orc camp, facing it.
+    fn face_orc(g: &mut Game, back: i64) {
+        let i = g.people.by_slot(65).unwrap();
+        let p = g.people.list[i];
+        g.state.inside = None;
+        g.state.dungeon = None;
+        g.player.x = (p.x + 1) * 8 + 4;
+        g.player.y = (p.y + 1 + back) * 8 + 4;
+        g.player.facing = Facing::Up;
+        for _ in 0..3 {
+            g.tick(Input::default());
+        }
+        g.player.facing = Facing::Up;
+    }
+
+    fn frame(g: &mut Game) -> Vec<u8> {
+        let mut f = Frame::new(320, 200);
+        g.draw(&mut f);
+        f.px
+    }
+
+    /// Pixels of the star cell that differ from the frame without it,
+    /// and pixels that changed although the star is transparent there.
+    fn overlay_check(g: &mut Game, before: &[u8], after: &[u8]) -> (usize, usize) {
+        let star = g.world.cells[combat::STAR_CELL].clone();
+        let mut star_px = std::collections::HashSet::new();
+        for i in 0..star.w * star.h {
+            if !star.transparent[i] {
+                star_px.insert(star.px[i]);
+            }
+        }
+        let changed: Vec<usize> = (0..before.len() / 3)
+            .filter(|&i| before[i * 3..i * 3 + 3] != after[i * 3..i * 3 + 3])
+            .collect();
+        let star_seen = changed
+            .iter()
+            .filter(|&&i| star_px.contains(&[after[i * 3], after[i * 3 + 1], after[i * 3 + 2]]))
+            .count();
+        (changed.len(), star_seen)
+    }
+
+    #[test]
+    fn thrown_weapons_hit_orc_camp_orcs_with_amiga_files() {
+        for (ty, classic) in [
+            (items::DAGGER, false),
+            (items::AXE, false),
+            (items::DAGGER, true),
+        ] {
+            let settings = if classic {
+                Settings::classic()
+            } else {
+                Settings::default()
+            };
+            let Some(mut g) = load(settings) else {
+                eprintln!("TOL_AMIGA not set; skipped");
+                return;
+            };
+            give(&mut g, ty);
+            face_orc(&mut g, 6);
+            let hp0 = hp(&g, 65);
+            assert!(hp0 >= 3, "the orc takes several hits: {hp0}");
+            g.attack();
+            assert!(
+                g.items.thrown.is_some(),
+                "nothing in reach, so it is thrown"
+            );
+            let mut struck = false;
+            for _ in 0..40 {
+                g.tick(Input::default());
+                let i = g.people.by_slot(65).unwrap();
+                struck |= g.people.list[i].flash > 0;
+                if g.items.thrown.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(
+                hp(&g, 65),
+                hp0 - 1,
+                "type {ty} classic {classic}: the orc is hit"
+            );
+            assert!(struck, "type {ty}: the hit star shows on the orc");
+            assert!(
+                g.plot.as_ref().unwrap().fighting(65),
+                "the orc turns hostile"
+            );
+            if ty == items::DAGGER && !classic {
+                assert!(g.items.has(items::DAGGER), "Remastered: the dagger returns");
+            }
+            if ty == items::AXE {
+                for _ in 0..80 {
+                    g.tick(Input::default());
+                    if g.items.thrown.is_none() {
+                        break;
+                    }
+                }
+                assert!(g.items.has(items::AXE), "the axe comes back");
+            }
+            if ty == items::DAGGER && classic {
+                assert!(
+                    !g.items.has(items::DAGGER),
+                    "Classic: the dagger drops where it hit"
+                );
+                let landed = g.items.slots.iter().any(|s| {
+                    items::base_type(s.ty) == items::DAGGER
+                        && s.owner == tol_amiga::objects::OWNER_MAP
+                });
+                assert!(landed);
+            }
+        }
+    }
+
+    #[test]
+    fn melee_hit_shows_star_over_orc_with_amiga_files() {
+        let Some(mut g) = load(Settings::default()) else {
+            return;
+        };
+        face_orc(&mut g, 3);
+        let hp0 = hp(&g, 65);
+        let before = frame(&mut g);
+        g.attack();
+        let i = g.people.by_slot(65).unwrap();
+        assert!(g.people.list[i].flash > 0, "melee hit sets the star");
+        assert_eq!(hp(&g, 65), hp0 - 1);
+        let after = frame(&mut g);
+        let (changed, star) = overlay_check(&mut g, &before, &after);
+        assert!(star > 10, "the star is drawn ({changed} pixels changed)");
+        // The orc is still there: its colours remain around the star.
+        let i = g.people.by_slot(65).unwrap();
+        assert!(!g.people.list[i].gone);
+    }
+
+    #[test]
+    fn hit_star_is_drawn_over_monster_and_person_sprites() {
+        let Some(mut g) = load(Settings::default()) else {
+            return;
+        };
+        g.state.inside = None;
+        g.state.dungeon = None;
+        let (px, py) = g.player.tile();
+        let m = combat::Monster {
+            x: px + 3,
+            y: py,
+            prev: (px + 3, py),
+            kind: 2,
+            ty: 19,
+            dir: combat::Dir::Down,
+            hp: 3,
+            frame: 0,
+            flash: 0,
+            dying: None,
+        };
+        g.combat.monsters = [None; 8];
+        g.combat.monsters[0] = Some(m);
+        let before = frame(&mut g);
+        g.combat.monsters[0].as_mut().unwrap().flash = 2;
+        assert!(!{
+            let mm = g.combat.monsters[0].unwrap();
+            mm.cell() == combat::STAR_CELL
+        });
+        let after = frame(&mut g);
+        let (changed, star) = overlay_check(&mut g, &before, &after);
+        assert!(star > 10, "star drawn: {star} of {changed}");
+        // Pixels of the monster away from the star stay as they were:
+        // the monster is not replaced. Count unchanged monster pixels by
+        // comparing with the background: the monster's own pixels that
+        // the star does not cover are unchanged.
+        // Only pixels under the star change; had the star replaced the
+        // monster, the monster's pixels around it would change too.
+        let star_opaque = {
+            let st = &g.world.cells[combat::STAR_CELL];
+            (0..st.w * st.h).filter(|&i| !st.transparent[i]).count()
+        };
+        assert!(
+            changed <= star_opaque,
+            "changed {changed}, star covers {star_opaque}"
+        );
+        // The same for a placed person, the orc.
+        face_orc(&mut g, 3);
+        let before = frame(&mut g);
+        let i = g.people.by_slot(65).unwrap();
+        g.people.list[i].flash = 2;
+        let after = frame(&mut g);
+        let (changed, star) = overlay_check(&mut g, &before, &after);
+        assert!(star > 10, "star drawn on the orc: {star} of {changed}");
+        assert!(
+            changed <= star_opaque,
+            "orc: changed {changed}, star covers {star_opaque}"
+        );
     }
 }
 

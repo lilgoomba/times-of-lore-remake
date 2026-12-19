@@ -15,8 +15,8 @@ pub const TALK_REACH: i64 = 4;
 /// The Amiga moves and animates a quarter of the 72 people each update
 /// (`$3082`: 18 slots in a row), so each person every 4 updates; the
 /// schedules run every 4 updates too (`$16BA`).
-const PEOPLE_PER_PASS: u64 = 4;
-const SLOTS_PER_PASS: usize = 18;
+pub const PEOPLE_PER_PASS: u64 = 4;
+pub const SLOTS_PER_PASS: usize = 18;
 /// How far from where they started a wandering person may stray, in
 /// tiles. The Amiga has no limit (`$36A4`); tol keeps wanderers in
 /// their part of town.
@@ -93,6 +93,8 @@ pub struct Person {
     pub steps: u8,
     /// Pixel offset of a wanderer within its tile (`$114F4`, `$1153C`).
     pub sub: (i8, i8),
+    /// Draws left showing the hit star (`$11734`, set to 2 by a hit).
+    pub flash: u8,
 }
 
 impl Person {
@@ -202,6 +204,7 @@ impl People {
                     target: None,
                     steps: 0,
                     sub: (0, 0),
+                    flash: 0,
                 })
                 .collect(),
             names: o.names.clone(),
@@ -927,6 +930,7 @@ mod tests {
             target: None,
             steps: 0,
             sub: (0, 0),
+            flash: 0,
         };
         // The innkeeper: five frames, each held IDLE_FRAME_UPDATES.
         let seen: Vec<usize> = (0..5)

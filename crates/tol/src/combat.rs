@@ -235,13 +235,16 @@ impl Monster {
     fn alive(&self) -> bool {
         self.dying.is_none() && self.hp > 0
     }
+    /// Showing the hit star (`$12478`): drawn over the monster's own
+    /// sprite, which stays visible underneath [tol]; the Amiga draws
+    /// the star in place of the monster (`$25F6`).
+    pub fn struck(&self) -> bool {
+        self.dying.is_none() && self.flash > 0
+    }
     /// The ALLDATA sprite cell to draw.
     pub fn cell(&self) -> usize {
         if let Some(t) = self.dying {
             return DEATH_CELL + ((t / DEATH_FRAME_TICKS) as usize).min(3);
-        }
-        if self.flash > 0 {
-            return STAR_CELL;
         }
         let t = self.ty as usize;
         let frames = FRAMES.get(t).copied().unwrap_or(1).max(1);
