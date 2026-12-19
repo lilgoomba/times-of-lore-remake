@@ -26,7 +26,7 @@ mod title;
 mod travel;
 mod world;
 
-use game::{camera, integer_scale, nearest_free, Facing, Free, Input, Player, Terrain};
+use game::{aspect_fit, camera, integer_scale, nearest_free, Facing, Free, Input, Player, Terrain};
 use menu::{Menu, Nav, Page};
 use save::{SaveDir, Slot};
 use settings::Settings;
@@ -948,6 +948,10 @@ impl Game {
             // The Amiga heals only in the fed branch of `$19D2`.
             still: still && self.hunger >= 0,
             character: self.character,
+            view_tiles: self.settings.view.is_expanded().then(|| {
+                let (w, h) = self.settings.view.window();
+                ((w / 8) as i64, (h / 8) as i64)
+            }),
         }
     }
 
@@ -1480,7 +1484,13 @@ impl Game {
         let sx = f.w.saturating_sub(status.len() * 8 + 14);
         f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
         f.text(sx, 1, &status, [255, 220, 120]);
-        draw_candle(f, f.w - 10, 11, self.combat.candle_burned());
+        draw_candle(
+            f,
+            f.w - 10,
+            18,
+            self.combat.candle_burned(),
+            self.play_ticks,
+        );
         let rows = self.menu.top().map(|s| s.items.len());
         self.menu.above = self.draw_dialogue(f, rows);
         if let Some((m, _)) = &self.state.message {
@@ -1557,23 +1567,252 @@ fn attack_cell(f: Facing) -> (usize, bool) {
 }
 
 /// The health candle (`$8B92`): 65 lines tall at full health, burned
-/// down by `burned` lines; drawn at half height in the corner. The
-/// shape is tol's own, not the game's picture.
-fn draw_candle(f: &mut Frame, x: usize, top: usize, burned: i32) {
+/// down by `burned` lines; drawn at half height in the top-right corner
+/// centred horizontally at `cx` (saucer spans `cx - 6..=cx + 6`,
+/// staying clear of the quest compass at `w - 28` and below the 9 px
+/// status bar when `top >= 18`).
+fn draw_candle(f: &mut Frame, cx: usize, top: usize, burned: i32, tick: u64) {
     let full = 33usize;
-    let h = full
-        .saturating_sub((burned.max(0) as usize).div_ceil(2))
-        .max(4);
-    let y0 = top + full - h;
-    if x + 6 > f.w || top + full + 2 > f.h {
+    let base_y = top + full;
+    if cx < 6 || cx + 6 >= f.w || base_y + 5 > f.h {
         return;
     }
-    f.fill_rect(x - 1, top + full, 8, 2, [90, 70, 50]);
-    f.fill_rect(x, y0, 6, h, [230, 220, 190]);
-    f.fill_rect(x + 4, y0, 2, h, [190, 175, 140]);
-    f.fill_rect(x + 2, y0.saturating_sub(2), 1, 2, [60, 50, 40]);
-    f.fill_rect(x + 1, y0.saturating_sub(7), 3, 5, [255, 170, 40]);
-    f.fill_rect(x + 2, y0.saturating_sub(6), 1, 3, [255, 250, 180]);
+    let dead = burned >= 65;
+    let low = !dead && burned >= 50;
+    let h = if dead {
+        2
+    } else {
+        full.saturating_sub((burned.max(0) as usize).div_ceil(2))
+            .max(3)
+    };
+    let y0 = base_y - h;
+    let outline = [28, 22, 18];
+
+    let put_rel = |f: &mut Frame, dx: i64, y: i64, c: [u8; 3]| {
+        let px = cx as i64 + dx;
+        if px >= 0 && y >= 0 {
+            f.put(px as usize, y as usize, c);
+        }
+    };
+    let blend_rel = |f: &mut Frame, dx: i64, y: i64, c: [u8; 3], a: u8| {
+        let px = cx as i64 + dx;
+        if px >= 0 && y >= 0 {
+            f.blend_put(px as usize, y as usize, c, a);
+        }
+    };
+
+    // 1. Subtle dark outline around wax shaft for contrast on any terrain.
+    for y in y0..base_y {
+        put_rel(f, -4, y as i64, outline);
+        put_rel(f, 4, y as i64, outline);
+    }
+
+    // 2. Cylindrical 3D-shaded ivory wax body (dx in -3..=3).
+    const WAX_COLS: [[u8; 3]; 7] = [
+        [214, 198, 166], // -3 left rim
+        [248, 238, 212], // -2 specular highlight
+        [238, 224, 190], // -1 warm ivory
+        [230, 214, 178], //  0 centre
+        [206, 188, 150], // +1 mid-shadow
+        [176, 156, 120], // +2 core shadow
+        [138, 118, 90],  // +3 right dark edge
+    ];
+    for row in 0..h {
+        let y = (y0 + row) as i64;
+        // Warm subsurface glow in the top 5 rows when the candle is lit.
+        let glow = if !dead && row < 5 {
+            let strength = if low { 3 } else { 5 };
+            ((5 - row) * strength * 12) as u16
+        } else {
+            0
+        };
+        for (i, base) in WAX_COLS.iter().enumerate() {
+            let dx = i as i64 - 3;
+            let mut c = *base;
+            if row == 0 {
+                // Dished melted pool in the middle, bright lip at edges.
+                c = match dx {
+                    -1..=1 => {
+                        if dead {
+                            [165, 152, 128]
+                        } else {
+                            [224, 186, 116]
+                        }
+                    }
+                    -3 | -2 => [250, 242, 218],
+                    _ => [218, 202, 168],
+                };
+            } else if glow > 0 {
+                let g = glow.min(180);
+                let inv = 255 - g;
+                c = [
+                    ((c[0] as u16 * inv + 255 * g) / 255) as u8,
+                    ((c[1] as u16 * inv + 190 * g) / 255) as u8,
+                    ((c[2] as u16 * inv + 85 * g) / 255) as u8,
+                ];
+            }
+            put_rel(f, dx, y, c);
+        }
+    }
+
+    // 3. Melted wax drips down the side of the candle.
+    if h >= 5 {
+        let drip_left = (h - 2).min(5);
+        for d in 1..=drip_left {
+            put_rel(f, -2, (y0 + d) as i64, [252, 244, 222]);
+        }
+        if y0 + drip_left + 1 < base_y {
+            put_rel(f, -2, (y0 + drip_left + 1) as i64, [186, 166, 132]);
+        }
+        let drip_right = (h - 2).min(7);
+        for d in 1..=drip_right {
+            let c = if d == drip_right {
+                [244, 232, 204]
+            } else {
+                [226, 210, 178]
+            };
+            put_rel(f, 1, (y0 + d) as i64, c);
+        }
+        if y0 + drip_right + 1 < base_y {
+            put_rel(f, 1, (y0 + drip_right + 1) as i64, [164, 144, 110]);
+        }
+        let drip_edge = (h - 2).min(3);
+        for d in 1..=drip_edge {
+            put_rel(f, 3, (y0 + d) as i64, [196, 178, 146]);
+        }
+    }
+
+    // 4. Antique brass / bronze candle holder and saucer base.
+    // Collar catching melted wax at base_y
+    for dx in -4..=4i64 {
+        let c = match dx {
+            -4 => [118, 86, 40],
+            -3 | -2 => [206, 168, 86],
+            -1 | 0 => [168, 130, 60],
+            1 | 2 => [132, 98, 44],
+            _ => [96, 70, 32],
+        };
+        put_rel(f, dx, base_y as i64, c);
+    }
+    put_rel(f, -5, base_y as i64, outline);
+    put_rel(f, 5, base_y as i64, outline);
+
+    // Saucer rim (base_y + 1), body (base_y + 2), taper (base_y + 3), foot (base_y + 4)
+    for dx in -6..=6i64 {
+        let rim = match dx {
+            -6 => [146, 112, 54],
+            -5..=-2 => [232, 198, 112],
+            -1..=1 => [198, 160, 78],
+            2..=4 => [156, 118, 54],
+            _ => [116, 86, 40],
+        };
+        put_rel(f, dx, (base_y + 1) as i64, rim);
+        let body = match dx {
+            -6 => [92, 68, 32],
+            -5..=-2 => [208, 170, 88],
+            -1..=1 => [162, 124, 56],
+            2..=4 => [124, 92, 42],
+            _ => [84, 60, 28],
+        };
+        put_rel(f, dx, (base_y + 2) as i64, body);
+    }
+    for dx in -5..=5i64 {
+        let c = if dx <= -1 {
+            [118, 86, 40]
+        } else {
+            [82, 58, 28]
+        };
+        put_rel(f, dx, (base_y + 3) as i64, c);
+    }
+    for dx in -4..=4i64 {
+        put_rel(f, dx, (base_y + 4) as i64, [42, 30, 18]);
+    }
+
+    // 5. Wick, animated flame with warm halo, or dying smoke when burned out.
+    let wick_y = y0 as i64 - 1;
+    if dead {
+        put_rel(f, 0, wick_y, [42, 34, 30]);
+        put_rel(f, 0, wick_y - 1, [145, 55, 25]); // faint cooling ember
+        let sway = match (tick / 10) % 4 {
+            0 => 0i64,
+            1 => 1,
+            2 => 0,
+            _ => -1,
+        };
+        let smoke = [
+            (sway, wick_y - 2, 130u8),
+            (sway, wick_y - 3, 105),
+            (-sway, wick_y - 4, 80),
+            (-sway + 1, wick_y - 5, 55),
+        ];
+        for (dx, sy, a) in smoke {
+            blend_rel(f, dx, sy, [175, 175, 188], a);
+        }
+        return;
+    }
+
+    // Darkened wick with glowing tip
+    put_rel(f, 0, wick_y, [52, 40, 32]);
+    put_rel(f, 0, wick_y - 1, [195, 92, 30]);
+
+    let sway: i64 = match (tick / 6) % 4 {
+        0 => 0,
+        1 => 1,
+        2 => 0,
+        _ => -1,
+    };
+    let flicker = ((tick / 9) % 2) as i64;
+    let flame_base = wick_y - 2;
+
+    // Soft warm glow halo around the flame
+    let halo_r: i64 = if low { 3 } else { 5 };
+    let halo_cy = flame_base - if low { 1 } else { 2 };
+    for dy in -halo_r..=halo_r {
+        for dx in -halo_r..=halo_r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= halo_r * halo_r {
+                let a = ((halo_r * halo_r - d2) * if low { 5 } else { 3 }) as u8;
+                blend_rel(f, dx, halo_cy + dy, [255, 170, 55], a.min(72));
+            }
+        }
+    }
+
+    if low {
+        // Low health: small, nervous flickering flame
+        put_rel(f, -1, flame_base, [235, 120, 28]);
+        put_rel(f, 0, flame_base, [255, 245, 180]);
+        put_rel(f, 1, flame_base, [235, 120, 28]);
+        put_rel(f, 0, flame_base - 1, [255, 210, 60]);
+        put_rel(f, sway, flame_base - 2, [255, 145, 30]);
+        if flicker == 0 {
+            put_rel(f, sway, flame_base - 3, [235, 105, 22]);
+        }
+    } else {
+        // Healthy layered teardrop flame: orange outer, yellow body, white-hot core
+        // Row 0 (bottom belly, width 3)
+        put_rel(f, -1, flame_base, [240, 125, 28]);
+        put_rel(f, 0, flame_base, [255, 248, 200]);
+        put_rel(f, 1, flame_base, [240, 125, 28]);
+        // Row 1 (widest belly, width 5)
+        put_rel(f, -2, flame_base - 1, [228, 105, 22]);
+        put_rel(f, -1, flame_base - 1, [255, 195, 48]);
+        put_rel(f, 0, flame_base - 1, [255, 254, 232]);
+        put_rel(f, 1, flame_base - 1, [255, 195, 48]);
+        put_rel(f, 2, flame_base - 1, [228, 105, 22]);
+        // Row 2 (mid flame, width 3)
+        put_rel(f, -1, flame_base - 2, [255, 175, 40]);
+        put_rel(f, 0, flame_base - 2, [255, 244, 165]);
+        put_rel(f, 1, flame_base - 2, [255, 175, 40]);
+        // Row 3 (upper taper, width 3 shifted slightly toward sway)
+        put_rel(f, -1 + (sway > 0) as i64, flame_base - 3, [245, 145, 32]);
+        put_rel(f, 0, flame_base - 3, [255, 215, 72]);
+        put_rel(f, 1 - (sway < 0) as i64, flame_base - 3, [245, 145, 32]);
+        // Row 4 (tip)
+        put_rel(f, sway, flame_base - 4, [255, 165, 36]);
+        if flicker == 0 {
+            put_rel(f, sway, flame_base - 5, [235, 115, 24]);
+        }
+    }
 }
 
 /// The monster missile: a small blade (the game draws an item sprite;
@@ -1807,7 +2046,7 @@ fn main() -> ExitCode {
             None => message_frame(&messages),
         };
         let scale = args.scale.unwrap_or(1) as usize;
-        if let Err(e) = scaled(&frame, scale).save_png(out) {
+        if let Err(e) = scaled_filtered(&frame, scale, settings.anti_aliasing).save_png(out) {
             eprintln!("tol: {e}");
             return ExitCode::from(1);
         }
@@ -1897,6 +2136,52 @@ fn scaled(f: &Frame, s: usize) -> Frame {
         }
     }
     o
+}
+
+fn scaled_bilinear(f: &Frame, out_w: usize, out_h: usize) -> Frame {
+    let mut o = Frame::new(out_w, out_h);
+    if f.w == 0 || f.h == 0 || out_w == 0 || out_h == 0 {
+        return o;
+    }
+    for y in 0..out_h {
+        let sy = ((y as f64 + 0.5) * f.h as f64 / out_h as f64 - 0.5).clamp(0.0, (f.h - 1) as f64);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(f.h - 1);
+        let fy = sy - y0 as f64;
+        for x in 0..out_w {
+            let sx =
+                ((x as f64 + 0.5) * f.w as f64 / out_w as f64 - 0.5).clamp(0.0, (f.w - 1) as f64);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(f.w - 1);
+            let fx = sx - x0 as f64;
+            let i00 = (y0 * f.w + x0) * 3;
+            let i10 = (y0 * f.w + x1) * 3;
+            let i01 = (y1 * f.w + x0) * 3;
+            let i11 = (y1 * f.w + x1) * 3;
+            let mut rgb = [0u8; 3];
+            for k in 0..3 {
+                let top = f.px[i00 + k] as f64 * (1.0 - fx) + f.px[i10 + k] as f64 * fx;
+                let bot = f.px[i01 + k] as f64 * (1.0 - fx) + f.px[i11 + k] as f64 * fx;
+                rgb[k] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+            o.put(x, y, rgb);
+        }
+    }
+    o
+}
+
+fn scaled_filtered(f: &Frame, s: usize, aa: settings::AntiAliasing) -> Frame {
+    if s <= 1 {
+        return f.clone();
+    }
+    match aa {
+        settings::AntiAliasing::Off => scaled(f, s),
+        settings::AntiAliasing::Smooth => scaled_bilinear(f, f.w * s, f.h * s),
+        settings::AntiAliasing::Sharp => {
+            let pre = scaled(f, 2);
+            scaled_bilinear(&pre, f.w * s, f.h * s)
+        }
+    }
 }
 
 fn dump_sprites(w: &Overworld, out: &Path) -> Result<(), String> {
@@ -2173,9 +2458,8 @@ fn run_window(
     let mut rebind_since: Option<std::time::Instant> = None;
     let mut fullscreen = settings.fullscreen;
     let started = std::time::Instant::now();
-    let (vw, vh) = settings.view.frame_size();
-    let scale = settings.scale;
-    let mut window = video.window("Times of Lore remake", vw as u32 * scale, vh as u32 * scale);
+    let (win_w, win_h) = settings.view.initial_window_size(settings.scale);
+    let mut window = video.window("Times of Lore remake", win_w, win_h);
     window.position_centered().resizable();
     if settings.fullscreen {
         window.fullscreen_desktop();
@@ -2205,11 +2489,36 @@ fn run_window(
         Some(g) => g.frame_size(),
         None => (msg.w, msg.h),
     };
+    let aa_of = |g: &Option<Game>| match g {
+        Some(g) => g.settings.anti_aliasing,
+        None => settings.anti_aliasing,
+    };
+    let make_texture = |fw: usize,
+                        fh: usize,
+                        aa: settings::AntiAliasing|
+     -> Result<sdl2::render::Texture<'_>, String> {
+        let quality = match aa {
+            settings::AntiAliasing::Off => "0",
+            settings::AntiAliasing::Sharp | settings::AntiAliasing::Smooth => "1",
+        };
+        let _ = sdl2::hint::set("SDL_HINT_RENDER_SCALE_QUALITY", quality);
+        let mult = if aa == settings::AntiAliasing::Sharp {
+            2
+        } else {
+            1
+        };
+        tc.create_texture_streaming(
+            PixelFormatEnum::RGB24,
+            (fw * mult) as u32,
+            (fh * mult) as u32,
+        )
+        .map_err(|e| e.to_string())
+    };
     let (mut fw, mut fh) = size(&game);
+    let mut active_aa = aa_of(&game);
     let mut frame = Frame::new(fw, fh);
-    let mut texture = tc
-        .create_texture_streaming(PixelFormatEnum::RGB24, fw as u32, fh as u32)
-        .map_err(|e| e.to_string())?;
+    let mut prescaled = Frame::new(1, 1);
+    let mut texture = make_texture(fw, fh, active_aa)?;
     let mut ctl = Controls::default();
     let tick = std::time::Duration::from_secs(1) / game::TICKS_PER_SECOND;
     let mut last = std::time::Instant::now();
@@ -2468,13 +2777,14 @@ fn run_window(
         if game.as_ref().is_some_and(|g| g.quit) {
             break 'main;
         }
-        // The view setting may have changed in the menu.
-        if size(&game) != (fw, fh) {
+        // The view or anti-aliasing setting may have changed in the menu.
+        if size(&game) != (fw, fh) || aa_of(&game) != active_aa {
             (fw, fh) = size(&game);
-            frame = Frame::new(fw, fh);
-            texture = tc
-                .create_texture_streaming(PixelFormatEnum::RGB24, fw as u32, fh as u32)
-                .map_err(|e| e.to_string())?;
+            active_aa = aa_of(&game);
+            if (frame.w, frame.h) != (fw, fh) {
+                frame = Frame::new(fw, fh);
+            }
+            texture = make_texture(fw, fh, active_aa)?;
         }
         let now = std::time::Instant::now();
         acc += now - last;
@@ -2551,14 +2861,45 @@ fn run_window(
                 &msg
             }
         };
-        texture
-            .update(None, &img.px, img.w * 3)
-            .map_err(|e| e.to_string())?;
+        if active_aa == settings::AntiAliasing::Sharp {
+            if prescaled.w != img.w * 2 || prescaled.h != img.h * 2 {
+                prescaled = Frame::new(img.w * 2, img.h * 2);
+            }
+            for y in 0..img.h {
+                let src_row = y * img.w * 3;
+                let dst_row0 = (y * 2) * prescaled.w * 3;
+                let dst_row1 = (y * 2 + 1) * prescaled.w * 3;
+                for x in 0..img.w {
+                    let s = src_row + x * 3;
+                    let d = dst_row0 + x * 6;
+                    prescaled.px[d..d + 3].copy_from_slice(&img.px[s..s + 3]);
+                    prescaled.px[d + 3..d + 6].copy_from_slice(&img.px[s..s + 3]);
+                }
+                let row_bytes = prescaled.w * 3;
+                prescaled
+                    .px
+                    .copy_within(dst_row0..dst_row0 + row_bytes, dst_row1);
+            }
+            texture
+                .update(None, &prescaled.px, prescaled.w * 3)
+                .map_err(|e| e.to_string())?;
+        } else {
+            texture
+                .update(None, &img.px, img.w * 3)
+                .map_err(|e| e.to_string())?;
+        }
         canvas.set_draw_color(sdl2::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
         let (ww, wh) = canvas.output_size()?;
-        let s = integer_scale(ww, wh, img.w as u32, img.h as u32);
-        let (dw, dh) = (img.w as u32 * s, img.h as u32 * s);
+        let (dw, dh) = match active_aa {
+            settings::AntiAliasing::Off => {
+                let s = integer_scale(ww, wh, img.w as u32, img.h as u32);
+                (img.w as u32 * s, img.h as u32 * s)
+            }
+            settings::AntiAliasing::Sharp | settings::AntiAliasing::Smooth => {
+                aspect_fit(ww, wh, img.w as u32, img.h as u32)
+            }
+        };
         let dst = sdl2::rect::Rect::new(
             (ww as i32 - dw as i32) / 2,
             (wh as i32 - dh as i32) / 2,
@@ -3860,7 +4201,7 @@ mod playtest_fixes_2_tests {
 
     #[test]
     fn quest_compass_does_not_overlap_candle_or_status_bar() {
-        for w in [320usize, 356, 400] {
+        for w in [320usize, 384, 640, 768] {
             let (cx, cy) = map::quest_compass_centre(w);
             let compass_x = (cx - 6)..=(cx + 6);
             let compass_y = (cy - 6)..=(cy + 6);
@@ -3869,8 +4210,8 @@ mod playtest_fixes_2_tests {
                 *compass_y.start() > 8,
                 "compass overlaps status bar at w={w}"
             );
-            // Health candle is drawn at x = w - 10, spanning w - 11..=w - 3.
-            let candle_left = w as i64 - 11;
+            // Upgraded health candle is centred at x = w - 10, saucer spanning w - 16..=w - 4.
+            let candle_left = w as i64 - 16;
             assert!(
                 *compass_x.end() < candle_left,
                 "compass right edge {} overlaps candle left {} at w={w}",
@@ -4113,5 +4454,132 @@ mod playtest_fixes_2_tests {
             "player should squeeze past blocking peaceful NPC: ended at {:?}",
             g.player.tile()
         );
+    }
+
+    #[test]
+    fn candle_renders_at_full_half_low_and_dead() {
+        let count_bright_flame = |f: &Frame| -> usize {
+            (0..f.h)
+                .flat_map(|y| (0..f.w).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let i = (y * f.w + x) * 3;
+                    f.px[i] >= 245 && f.px[i + 1] >= 200 && f.px[i + 2] >= 150 && y < 48
+                })
+                .count()
+        };
+        let mut wax_tops = Vec::new();
+        for burned in [0, 32, 55, 65] {
+            let mut f = Frame::new(320, 200);
+            let cx = f.w - 10;
+            draw_candle(&mut f, cx, 18, burned, 6);
+            for y in 0..9 {
+                for x in 0..f.w {
+                    let i = (y * f.w + x) * 3;
+                    assert_eq!(
+                        &f.px[i..i + 3],
+                        &[0, 0, 0],
+                        "candle touched status bar at burned={burned}, ({x},{y})"
+                    );
+                }
+            }
+            let saucer_i = (52 * f.w + (f.w - 10)) * 3;
+            assert!(
+                f.px[saucer_i] > 100 && f.px[saucer_i + 1] > 80,
+                "missing brass saucer at burned={burned}"
+            );
+            let top = (18..51)
+                .find(|&y| {
+                    let i = (y * f.w + (f.w - 12)) * 3;
+                    f.px[i] > 150 && f.px[i + 1] > 140 && f.px[i + 2] > 120
+                })
+                .unwrap_or(51);
+            wax_tops.push(top);
+            if burned < 65 {
+                assert!(
+                    count_bright_flame(&f) > 0,
+                    "expected lit flame at burned={burned}"
+                );
+            } else {
+                assert_eq!(
+                    count_bright_flame(&f),
+                    0,
+                    "dead candle should not have bright flame"
+                );
+            }
+        }
+        assert!(
+            wax_tops[0] < wax_tops[1] && wax_tops[1] < wax_tops[2] && wax_tops[2] <= wax_tops[3],
+            "wax_tops={wax_tops:?}"
+        );
+    }
+
+    #[test]
+    fn scaled_filtered_modes() {
+        let mut f = Frame::new(4, 4);
+        f.fill_rect(0, 0, 2, 4, [0, 0, 0]);
+        f.fill_rect(2, 0, 2, 4, [255, 255, 255]);
+        let off = scaled_filtered(&f, 3, settings::AntiAliasing::Off);
+        let sharp = scaled_filtered(&f, 3, settings::AntiAliasing::Sharp);
+        let smooth = scaled_filtered(&f, 3, settings::AntiAliasing::Smooth);
+        assert_eq!((off.w, off.h), (12, 12));
+        assert_eq!((sharp.w, sharp.h), (12, 12));
+        assert_eq!((smooth.w, smooth.h), (12, 12));
+        let has_mid = |img: &Frame| img.px.iter().any(|&v| v > 0 && v < 255);
+        assert!(!has_mid(&off), "Off must keep crisp nearest pixels");
+        assert!(
+            has_mid(&sharp),
+            "Sharp must produce anti-aliased transition pixels"
+        );
+        assert!(
+            has_mid(&smooth),
+            "Smooth must produce bilinear transition pixels"
+        );
+    }
+
+    #[test]
+    fn expanded_2x_view_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut settings = Settings::default();
+        settings.view = settings::View::Full2x;
+        settings.fast_travel = settings::FastTravel::All;
+        settings.quest_compass = true;
+        let mut g = Game::new(world, &Args::default(), settings);
+        assert_eq!(g.frame_size(), (640, 400));
+
+        let mut f = Frame::new(640, 400);
+        g.draw(&mut f);
+        let corner_i = (20 * f.w + 4) * 3;
+        assert_eq!(
+            &f.px[corner_i..corner_i + 3],
+            &[0, 0, 0],
+            "pixels outside building interior must be black in 2x view"
+        );
+
+        g.travel_to("ganestor");
+        g.draw(&mut f);
+        let (ww, wh) = g.world.size();
+        g.player.x = 0;
+        g.player.y = 0;
+        g.draw(&mut f);
+        g.player.x = ww as i64 - 1;
+        g.player.y = wh as i64 - 1;
+        g.draw(&mut f);
+
+        g.open_menu(Page::Settings);
+        g.draw(&mut f);
+        g.menu.stack.clear();
+        g.toggle_map();
+        g.draw(&mut f);
+        g.toggle_map();
+
+        g.settings.view = settings::View::Wide2x;
+        assert_eq!(g.frame_size(), (768, 432));
+        let mut fw = Frame::new(768, 432);
+        g.draw(&mut fw);
     }
 }

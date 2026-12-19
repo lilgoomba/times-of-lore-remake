@@ -117,10 +117,12 @@ Each step is checked against the Amiga original running in an emulator.
 
 ## Future ideas
 
-- [ ] **Anti-aliasing / smooth upscale filter**: optional smooth upscaling
-  filter alongside nearest-neighbour pixel scaling
-- [ ] **Optional 2x expanded view area**: show double the visible map
-  tiles on screen (updating monster spawn/despawn ranges, culling and HUD
-  layout as needed)
-- [ ] **Improved health candle art**: richer candle sprite and flame
-  rendering
+- [x] **Anti-aliasing / smooth upscale filter**: optional `off` (nearest),
+  `sharp` (sharp-bilinear) and `smooth` (bilinear) scaling in Settings and
+  `settings.ini`
+- [x] **Optional 2x expanded view area**: `2x` (640x400) and `wide2x`
+  (768x432) views with clean interior clipping, 2x-aware monster
+  spawn/despawn bounds, and desktop-friendly initial window sizing
+- [x] **Improved health candle art**: 3D-shaded wax with melted drips and
+  subsurface glow, antique brass saucer, animated layered flame with warm
+  halo, and low-health / extinguished smoke states

@@ -47,6 +47,19 @@ impl Frame {
         }
     }
 
+    /// Alpha-blends `c` onto pixel (x, y) with `alpha` in 0..=255.
+    pub fn blend_put(&mut self, x: usize, y: usize, c: [u8; 3], alpha: u8) {
+        if x < self.w && y < self.h {
+            let i = (y * self.w + x) * 3;
+            let a = alpha as u16;
+            let inv = 255 - a;
+            for k in 0..3 {
+                self.px[i + k] =
+                    ((self.px[i + k] as u16 * inv + c[k] as u16 * a + 127) / 255) as u8;
+            }
+        }
+    }
+
     pub fn text(&mut self, x: usize, y: usize, s: &str, c: [u8; 3]) {
         let mut cx = x;
         for ch in s.chars() {
@@ -550,9 +563,30 @@ impl Overworld {
         let ty0 = cam_y.div_euclid(8);
         let ox = cam_x - tx0 * 8;
         let oy = cam_y - ty0 * 8;
+        // Inside a building, only draw the building's own interior footprint
+        // so surrounding outdoor tiles are not drawn with bank B (especially
+        // noticeable in expanded 2x views where the viewport is larger than
+        // most interiors).
+        let building_bounds = inside.and_then(|ins| {
+            let p = self.placements.list.get(ins.placement)?;
+            let (pw, ph) = self.piece_size(ins.placement);
+            Some((
+                p.x as i64,
+                p.y as i64,
+                p.x as i64 + pw as i64,
+                p.y as i64 + ph as i64,
+            ))
+        });
         for row in 0..=(f.h as i64 / 8 + 1) {
+            let ty = ty0 + row;
             for col in 0..=(f.w as i64 / 8 + 1) {
-                if let Some(t) = self.tile(tx0 + col, ty0 + row, inside) {
+                let tx = tx0 + col;
+                if let Some((bx0, by0, bx1, by1)) = building_bounds {
+                    if tx < bx0 || ty < by0 || tx >= bx1 || ty >= by1 {
+                        continue;
+                    }
+                }
+                if let Some(t) = self.tile(tx, ty, inside) {
                     self.draw_tile(
                         f,
                         t,

@@ -305,6 +305,10 @@ pub struct Ctx {
     pub still: bool,
     /// Player character 0-2 (monster hit points).
     pub character: usize,
+    /// Expanded view size in tiles `(w, h)` when playing in 2x view so
+    /// monsters spawn just outside the visible edges and do not pop out
+    /// on screen. `None` uses the Amiga original's window bounds.
+    pub view_tiles: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -520,11 +524,22 @@ impl Combat {
     }
 
     fn despawn(&mut self, ctx: Ctx) {
-        let (vx, vy) = view_origin(ctx.player);
+        let (min_x, min_y, max_x, max_y) = if let Some((tw, th)) = ctx.view_tiles {
+            let (hx, hy) = (tw / 2 + 10, th / 2 + 10);
+            (
+                (ctx.player.0 - hx).max(0),
+                (ctx.player.1 - hy).max(0),
+                ctx.player.0 + hx,
+                ctx.player.1 + hy,
+            )
+        } else {
+            let (vx, vy) = view_origin(ctx.player);
+            ((vx - 8).max(0), (vy - 8).max(0), vx + 0x20, vy + 0x16)
+        };
         for m in self.monsters.iter_mut() {
             if let Some(mm) = m {
                 let (x, y) = (mm.x - 1, mm.y - 1);
-                if x < (vx - 8).max(0) || y < (vy - 8).max(0) || x > vx + 0x20 || y > vy + 0x16 {
+                if x < min_x || y < min_y || x > max_x || y > max_y {
                     *m = None;
                 }
             }
@@ -588,28 +603,42 @@ impl Combat {
             return;
         }
         let side = self.rng.next() & 3;
-        let mut dx;
-        loop {
-            dx = (self.rng.next() & 0x1F) as i64;
-            if dx <= 0x1C {
-                break;
+        let (x, y) = if let Some((tw, th)) = ctx.view_tiles {
+            let (hx, hy) = (tw / 2, th / 2);
+            let span_x = tw.max(2) as u16;
+            let span_y = th.max(2) as u16;
+            let rx = (self.rng.next() % span_x) as i64 - hx;
+            let ry = (self.rng.next() % span_y) as i64 - hy;
+            match side {
+                0 => (ctx.player.0 + rx, ctx.player.1 - hy - 2),
+                1 => (ctx.player.0 + rx, ctx.player.1 + hy + 2),
+                2 => (ctx.player.0 - hx - 2, ctx.player.1 + ry),
+                _ => (ctx.player.0 + hx + 2, ctx.player.1 + ry),
             }
-        }
-        let mut dy;
-        loop {
-            dy = (self.rng.next() & 0x1F) as i64;
-            if dy <= 0x10 {
-                break;
+        } else {
+            let mut dx;
+            loop {
+                dx = (self.rng.next() & 0x1F) as i64;
+                if dx <= 0x1C {
+                    break;
+                }
             }
-        }
-        let (mut dx, mut dy) = (dx - 2, dy - 2);
-        match side {
-            0 => dy = -2,
-            1 => dy = 14,
-            2 => dx = -2,
-            _ => dx = 26,
-        }
-        let (x, y) = (vx + dx + 1, vy + dy + 1);
+            let mut dy;
+            loop {
+                dy = (self.rng.next() & 0x1F) as i64;
+                if dy <= 0x10 {
+                    break;
+                }
+            }
+            let (mut dx, mut dy) = (dx - 2, dy - 2);
+            match side {
+                0 => dy = -2,
+                1 => dy = 14,
+                2 => dx = -2,
+                _ => dx = 26,
+            }
+            (vx + dx + 1, vy + dy + 1)
+        };
         if !self.body_free(x, y, None, ctx.player, ground) {
             return;
         }
@@ -990,6 +1019,7 @@ mod tests {
             safe_town: false,
             still: false,
             character: 0,
+            view_tiles: None,
         }
     }
 
@@ -1301,6 +1331,43 @@ mod tests {
                 m.y = 30;
             }
         }
+    }
+
+    #[test]
+    fn expanded_2x_view_spawn_and_despawn_bounds() {
+        let mut c = Combat::new(Rules::classic());
+        let p = (300, 300);
+        let mut ctx2x = ctx(p);
+        ctx2x.spawns = true;
+        ctx2x.view_tiles = Some((80, 50));
+        for _ in 0..2000 {
+            c.tick(ctx2x, &Open);
+            if c.count() > 0 {
+                break;
+            }
+        }
+        let m = c
+            .monsters
+            .iter()
+            .flatten()
+            .next()
+            .expect("a monster spawned in 2x view");
+        let (dx, dy) = ((m.x - p.0).abs(), (m.y - p.1).abs());
+        assert!(
+            dx >= 40 || dy >= 25,
+            "2x monster spawned visibly inside screen: dx={dx}, dy={dy}"
+        );
+
+        let mut inside_2x = *m;
+        inside_2x.x = p.0 + 35;
+        inside_2x.y = p.1 + 20;
+        c.monsters[0] = Some(inside_2x);
+        c.despawn(ctx2x);
+        assert!(c.monsters[0].is_some(), "monster visible in 2x despawned");
+
+        c.monsters[0].as_mut().unwrap().x = p.0 + 55;
+        c.despawn(ctx2x);
+        assert!(c.monsters[0].is_none(), "far monster failed to despawn");
     }
 
     #[test]

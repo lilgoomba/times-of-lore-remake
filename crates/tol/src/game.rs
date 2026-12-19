@@ -312,6 +312,19 @@ pub fn integer_scale(win_w: u32, win_h: u32, w: u32, h: u32) -> u32 {
     (win_w / w.max(1)).min(win_h / h.max(1)).max(1)
 }
 
+/// Largest aspect-preserving destination size for `w` x `h` inside a
+/// `win_w` x `win_h` window (at least 1x1), used when anti-aliasing is
+/// enabled so the frame fills the window cleanly without integer steps.
+pub fn aspect_fit(win_w: u32, win_h: u32, w: u32, h: u32) -> (u32, u32) {
+    let (w, h) = (w.max(1) as u64, h.max(1) as u64);
+    let (ww, wh) = (win_w.max(1) as u64, win_h.max(1) as u64);
+    if ww * h <= wh * w {
+        (ww as u32, ((ww * h + w / 2) / w).max(1) as u32)
+    } else {
+        (((wh * w + h / 2) / h).max(1) as u32, wh as u32)
+    }
+}
+
 /// Nearest tile centre to pixel (x, y) where the player's body stands
 /// on open ground, searching outwards up to `radius` tiles.
 pub fn nearest_free(x: i64, y: i64, radius: i64, t: &impl Terrain) -> Option<(i64, i64)> {
@@ -522,6 +535,9 @@ mod tests {
         assert_eq!(integer_scale(1920, 1080, 320, 200), 5);
         assert_eq!(integer_scale(1000, 610, 320, 200), 3);
         assert_eq!(integer_scale(100, 100, 320, 200), 1);
+        assert_eq!(aspect_fit(1920, 1080, 320, 200), (1728, 1080));
+        assert_eq!(aspect_fit(1920, 1080, 384, 216), (1920, 1080));
+        assert_eq!(aspect_fit(800, 800, 640, 400), (800, 500));
     }
 
     #[test]

@@ -69,6 +69,10 @@ pub enum View {
     Full,
     /// 384x216, 16:9.
     Wide,
+    /// Expanded 2x view: 640x400 (double the tiles of Full).
+    Full2x,
+    /// Expanded 2x widescreen view: 768x432 (double the tiles of Wide).
+    Wide2x,
     /// The Amiga's small play window (176x96, as cut out of `TOL.PIC`).
     Classic,
 }
@@ -79,6 +83,8 @@ impl View {
         match self {
             View::Full | View::Classic => (320, 200),
             View::Wide => (384, 216),
+            View::Full2x => (640, 400),
+            View::Wide2x => (768, 432),
         }
     }
     /// Size of the part of the frame that shows the world.
@@ -86,9 +92,38 @@ impl View {
         match self {
             View::Full => (320, 200),
             View::Wide => (384, 216),
+            View::Full2x => (640, 400),
+            View::Wide2x => (768, 432),
             View::Classic => (176, 96),
         }
     }
+    /// Whether this view shows the expanded 2x tile area.
+    pub fn is_expanded(self) -> bool {
+        matches!(self, View::Full2x | View::Wide2x)
+    }
+    /// Initial SDL window size for a given `scale` setting. Expanded 2x
+    /// views halve the multiplier (rounded up) so default `scale = 3`
+    /// fits comfortably on a 1080p desktop (1280x800 / 1536x864).
+    pub fn initial_window_size(self, scale: u32) -> (u32, u32) {
+        let (vw, vh) = self.frame_size();
+        let mult = if self.is_expanded() {
+            scale.div_ceil(2).max(1)
+        } else {
+            scale.max(1)
+        };
+        (vw as u32 * mult, vh as u32 * mult)
+    }
+}
+
+/// Upscaling / anti-aliasing filter when presenting the pixel-art frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntiAliasing {
+    /// Crisp nearest-neighbour pixels with integer scaling.
+    Off,
+    /// Sharp-bilinear: 2x nearest prescale + linear filter, aspect-fitted.
+    Sharp,
+    /// Smooth bilinear filtering, aspect-fitted.
+    Smooth,
 }
 
 /// Fast travel between the main locations (NES QoL items 11 and 15).
@@ -121,6 +156,7 @@ pub struct Settings {
     pub idle_animations: bool,
     // [video]
     pub view: View,
+    pub anti_aliasing: AntiAliasing,
     pub fullscreen: bool,
     pub scale: u32,
     // [audio]: music = the Amiga tunes (M_TUNE1-3: title, intro, ending;
@@ -205,6 +241,7 @@ impl Default for Settings {
             safe_towns: true,
             idle_animations: true,
             view: View::Full,
+            anti_aliasing: AntiAliasing::Off,
             fullscreen: false,
             scale: 3,
             music: true,
@@ -254,7 +291,8 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "game", key: "walk_ramp", label: "Walk ramp", options: ON_OFF, help: "start walking at half speed and pick up speed (NES); off: full speed at once (Amiga). Not with the boots" },
     Entry { section: "game", key: "safe_towns", label: "Safe towns", options: ON_OFF, help: "no monsters appear inside towns; off: they can, mostly at night (Amiga)" },
     Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames; off: one frame, as on the Amiga" },
-    Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "classic"], help: "full screen 320x200 (NES), wide 16:9, or the Amiga's small window" },
+    Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "2x", "wide2x", "classic"], help: "full 320x200, wide 16:9, 2x expanded (640x400 / 768x432), or Amiga window" },
+    Entry { section: "video", key: "anti_aliasing", label: "Anti-aliasing", options: &["off", "sharp", "smooth"], help: "off: crisp nearest pixels; sharp: sharp-bilinear; smooth: bilinear" },
     Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
     Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
     Entry { section: "audio", key: "music", label: "Music", options: ON_OFF, help: "the Amiga tunes: title, intro, ending" },
@@ -337,6 +375,7 @@ impl Settings {
             stick_deadzone: self.stick_deadzone,
             rumble: self.rumble,
             pad_prompts: self.pad_prompts,
+            anti_aliasing: self.anti_aliasing,
             scale: self.scale,
             fullscreen: self.fullscreen,
             music: self.music,
@@ -354,6 +393,7 @@ impl Settings {
             stick_deadzone: self.stick_deadzone,
             rumble: self.rumble,
             pad_prompts: self.pad_prompts,
+            anti_aliasing: self.anti_aliasing,
             scale: self.scale,
             fullscreen: self.fullscreen,
             music: self.music,
@@ -391,7 +431,15 @@ impl Settings {
             "view" => match self.view {
                 View::Full => "full",
                 View::Wide => "wide",
+                View::Full2x => "2x",
+                View::Wide2x => "wide2x",
                 View::Classic => "classic",
+            }
+            .into(),
+            "anti_aliasing" => match self.anti_aliasing {
+                AntiAliasing::Off => "off",
+                AntiAliasing::Sharp => "sharp",
+                AntiAliasing::Smooth => "smooth",
             }
             .into(),
             "fullscreen" => on_off(self.fullscreen),
@@ -471,8 +519,22 @@ impl Settings {
                 self.view = match v.to_ascii_lowercase().as_str() {
                     "full" => View::Full,
                     "wide" => View::Wide,
+                    "2x" | "full2x" | "expanded" => View::Full2x,
+                    "wide2x" => View::Wide2x,
                     "classic" | "amiga" => View::Classic,
-                    _ => return Err(format!("expected full, wide or classic, got {v:?}")),
+                    _ => {
+                        return Err(format!(
+                            "expected full, wide, 2x, wide2x or classic, got {v:?}"
+                        ))
+                    }
+                }
+            }
+            "anti_aliasing" => {
+                self.anti_aliasing = match v.to_ascii_lowercase().as_str() {
+                    "off" | "none" | "nearest" => AntiAliasing::Off,
+                    "sharp" | "sharp-bilinear" | "best" => AntiAliasing::Sharp,
+                    "smooth" | "linear" | "bilinear" | "on" => AntiAliasing::Smooth,
+                    _ => return Err(format!("expected off, sharp or smooth, got {v:?}")),
                 }
             }
             "fullscreen" => self.fullscreen = parse_bool(v)?,
@@ -799,5 +861,45 @@ mod tests {
         // The file sets the map to Back itself: that choice wins.
         let (s, _) = Settings::parse("[gamepad]\npad_map = back\n");
         assert_eq!(s.pad.action(Button::Back), Some(Action::Map));
+    }
+
+    #[test]
+    fn anti_aliasing_and_2x_view_settings() {
+        let mut s = Settings::default();
+        assert_eq!(s.anti_aliasing, AntiAliasing::Off);
+        assert_eq!(View::Full2x.frame_size(), (640, 400));
+        assert_eq!(View::Wide2x.frame_size(), (768, 432));
+        assert!(View::Full2x.is_expanded() && View::Wide2x.is_expanded());
+        assert!(
+            !View::Full.is_expanded() && !View::Wide.is_expanded() && !View::Classic.is_expanded()
+        );
+        assert_eq!(View::Full.initial_window_size(3), (960, 600));
+        assert_eq!(View::Full2x.initial_window_size(3), (1280, 800));
+        assert_eq!(View::Wide2x.initial_window_size(3), (1536, 864));
+
+        // Cycling anti_aliasing: off -> sharp -> smooth -> off
+        s.cycle("anti_aliasing", 1);
+        assert_eq!(s.anti_aliasing, AntiAliasing::Sharp);
+        s.cycle("anti_aliasing", 1);
+        assert_eq!(s.anti_aliasing, AntiAliasing::Smooth);
+        s.cycle("anti_aliasing", 1);
+        assert_eq!(s.anti_aliasing, AntiAliasing::Off);
+
+        // Parsing aliases and INI round-trip
+        s.set("anti_aliasing", "bilinear").unwrap();
+        assert_eq!(s.anti_aliasing, AntiAliasing::Smooth);
+        s.set("view", "2x").unwrap();
+        assert_eq!(s.view, View::Full2x);
+        let text = s.to_ini();
+        let (loaded, warn) = Settings::parse(&text);
+        assert!(warn.is_empty(), "warnings: {warn:?}");
+        assert_eq!(loaded.anti_aliasing, AntiAliasing::Smooth);
+        assert_eq!(loaded.view, View::Full2x);
+
+        // Classic preset keeps Classic view; with_classic_rules keeps AA preference
+        assert_eq!(Settings::classic().view, View::Classic);
+        assert_eq!(Settings::classic().anti_aliasing, AntiAliasing::Off);
+        assert_eq!(s.with_classic_rules().anti_aliasing, AntiAliasing::Smooth);
+        assert_eq!(s.with_classic_rules().view, View::Classic);
     }
 }

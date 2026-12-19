@@ -1754,10 +1754,11 @@ pub fn key_list(list: &str) -> Vec<sdl2::keyboard::Keycode> {
 }
 
 /// Centre of the quest compass HUD widget (radius 6), placed to the left
-/// of the health candle (`x = w - 10`, spanning `w - 11..=w - 3`) and
-/// below the 9-pixel status bar so it never overlaps either.
+/// of the health candle (centred at `w - 10`, saucer spanning
+/// `w - 16..=w - 4`) and below the 9-pixel status bar so it never
+/// overlaps either.
 pub(crate) fn quest_compass_centre(w: usize) -> (i64, i64) {
-    (w as i64 - 22, 18)
+    (w as i64 - 28, 18)
 }
 
 impl Game {
