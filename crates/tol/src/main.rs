@@ -1455,6 +1455,14 @@ impl Game {
         if let Some(ms) = self.combat.missile {
             draw_missile(f, ms, cx, cy);
         }
+        // Outdoor day/night light: only the world view (tiles, items,
+        // people, monsters), before the status bar, candle, compass,
+        // messages and menus are drawn on top. Building interiors and
+        // the dungeons keep their own light.
+        if self.state.inside.is_none() && self.state.dungeon.is_none() {
+            let into = (self.combat.clock % combat::HOUR_TICKS) as f32 / combat::HOUR_TICKS as f32;
+            tint_daylight(f, daylight(self.combat.hour(), into));
+        }
     }
 
     fn draw_player(&self, f: &mut Frame, cx: i64, cy: i64) {
@@ -1522,9 +1530,23 @@ impl Game {
             "{tx},{ty}  {place}{}",
             if self.collision { "" } else { "  FREE" }
         );
-        f.text(2, 1, &hud, [255, 255, 255]);
         let status = format!("HP {:2} G{:3}", self.combat.health(), self.items.gold);
         let sx = f.w.saturating_sub(status.len() * 8 + 14);
+        // Time of day, just left of the health and gold.
+        let (tod, tod_colour) = time_of_day_label(self.combat.hour());
+        let tx0 = sx.saturating_sub(tod.len() * 6 + 10);
+        // The place text stops short of the time of day.
+        let room = tx0.saturating_sub(4 + 2) / 6;
+        let hud: String = hud.chars().take(room).collect();
+        f.text(2, 1, &hud, [255, 255, 255]);
+        f.fill_rect(
+            tx0.saturating_sub(4),
+            0,
+            sx.saturating_sub(tx0) + 4,
+            9,
+            [0, 0, 0],
+        );
+        f.text(tx0, 1, tod, tod_colour);
         f.fill_rect(sx.saturating_sub(4), 0, f.w - sx + 4, 9, [0, 0, 0]);
         f.text(sx, 1, &status, [255, 220, 120]);
         draw_candle(
@@ -1581,6 +1603,61 @@ impl Game {
                 f.put(x, y, c);
             }
         }
+    }
+}
+
+/// The outdoor light at an hour of the 16-hour day: a per-channel
+/// multiplier in 1/256ths. Day is the unmodified Amiga palette; dusk and
+/// dawn blend towards the night tint through the hours around nightfall
+/// (hour 13) and daybreak (hour 3). Night is hours 13-15 and 0-2, as
+/// [`combat::Combat::night`].
+fn daylight(hour: u64, into_hour: f32) -> [u16; 3] {
+    const DAY: [f32; 3] = [256.0, 256.0, 256.0];
+    // Warm amber/rose twilight.
+    const TWILIGHT: [f32; 3] = [214.0, 176.0, 170.0];
+    // Cool moonlit blue, dark but readable.
+    const NIGHT: [f32; 3] = [112.0, 128.0, 196.0];
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        let mut o = [0u16; 3];
+        for k in 0..3 {
+            o[k] = (a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0)).round() as u16;
+        }
+        o
+    };
+    let t = into_hour.clamp(0.0, 1.0);
+    match hour % 16 {
+        3..=10 => mix(DAY, DAY, 0.0),
+        11 => mix(DAY, TWILIGHT, t),
+        12 => mix(TWILIGHT, NIGHT, t),
+        13..=15 | 0 => mix(NIGHT, NIGHT, 0.0),
+        1 => mix(NIGHT, TWILIGHT, t),
+        _ => mix(TWILIGHT, DAY, t),
+    }
+}
+
+/// Applies [`daylight`] to every pixel of the world view.
+fn tint_daylight(f: &mut Frame, tint: [u16; 3]) {
+    if tint == [256, 256, 256] {
+        return;
+    }
+    for (i, p) in f.px.iter_mut().enumerate() {
+        *p = ((*p as u32 * tint[i % 3] as u32 + 128) / 256).min(255) as u8;
+    }
+}
+
+/// The time-of-day label on the status bar and its colour, following the
+/// game's own announcements ("It is morning." from hour 3, "It is
+/// midday." from hour 7, "Night has fallen." from hour 13).
+fn time_of_day_label(hour: u64) -> (&'static str, [u8; 3]) {
+    const GOLD: [u8; 3] = [255, 220, 120];
+    const AMBER: [u8; 3] = [255, 170, 90];
+    const MOON: [u8; 3] = [150, 180, 255];
+    match hour % 16 {
+        2 => ("Dawn", AMBER),
+        3..=6 => ("Morning", GOLD),
+        7..=11 => ("Midday", GOLD),
+        12 => ("Dusk", AMBER),
+        _ => ("Night", MOON),
     }
 }
 
@@ -5162,5 +5239,260 @@ mod guard_and_message_tests {
         assert_eq!(message_ticks(&"x".repeat(1000)), MESSAGE_MAX_TICKS);
         st.next_message();
         assert!(st.message.is_none());
+    }
+}
+
+#[cfg(test)]
+mod day_night_tests {
+    use super::*;
+
+    fn amiga_game(settings: Settings) -> Option<Game> {
+        let dir = std::env::var_os("TOL_AMIGA")?;
+        let amiga = tol_amiga::source::AmigaSource::open(Path::new(&dir)).expect("open TOL_AMIGA");
+        let world = Overworld::load(&amiga).expect("load Overworld");
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.title = false;
+        Some(g)
+    }
+
+    /// Sets the clock to the start of game hour `h`.
+    fn set_hour(g: &mut Game, h: u64) {
+        g.combat.clock = ((h + 16 - combat::START_HOUR) % 16) * combat::HOUR_TICKS;
+        assert_eq!(g.combat.hour(), h);
+    }
+
+    fn render(g: &mut Game) -> Frame {
+        let (w, h) = g.frame_size();
+        let mut f = Frame::new(w, h);
+        g.draw(&mut f);
+        f
+    }
+
+    fn brightness(f: &Frame, y0: usize, y1: usize) -> f64 {
+        let mut sum = 0f64;
+        let mut n = 0usize;
+        for y in y0..y1.min(f.h) {
+            for x in 0..f.w {
+                let i = (y * f.w + x) * 3;
+                sum += (f.px[i] as f64 + f.px[i + 1] as f64 + f.px[i + 2] as f64) / 3.0;
+                n += 1;
+            }
+        }
+        sum / n.max(1) as f64
+    }
+
+    #[test]
+    fn daylight_curve_is_bright_by_day_and_moonlit_at_night() {
+        for h in 3..=10 {
+            assert_eq!(daylight(h, 0.5), [256, 256, 256], "hour {h} is day");
+        }
+        assert_eq!(daylight(11, 0.0), [256, 256, 256]);
+        let dusk = daylight(12, 0.0);
+        assert!(dusk[0] < 256 && dusk[0] > dusk[2], "dusk is warm: {dusk:?}");
+        let dawn = daylight(2, 0.0);
+        assert!(dawn[0] < 256 && dawn[0] > dawn[2], "dawn is warm: {dawn:?}");
+        for h in [13, 14, 15, 0] {
+            let n = daylight(h, 0.5);
+            assert!(n[2] > n[0] && n[2] > n[1], "night is blue: {n:?}");
+            assert!(n[1] >= 100 && n[1] <= 170, "night stays readable: {n:?}");
+            // Night is exactly when the game says it is night.
+            assert!(!(3..=12).contains(&h));
+        }
+        // Smooth: the end of each hour meets the start of the next.
+        for h in 0..16 {
+            assert_eq!(daylight(h, 1.0), daylight((h + 1) % 16, 0.0), "hour {h}");
+        }
+        let mut f = Frame::new(2, 1);
+        f.px = vec![200, 100, 50, 0, 0, 0];
+        tint_daylight(&mut f, [256, 256, 256]);
+        assert_eq!(f.px, vec![200, 100, 50, 0, 0, 0]);
+        tint_daylight(&mut f, daylight(14, 0.0));
+        assert!(f.px[0] < 200 && f.px[2] as u32 > 50 * 112 / 256);
+        assert_eq!(&f.px[3..], &[0, 0, 0], "black stays black");
+    }
+
+    #[test]
+    fn status_bar_time_of_day_label_for_every_hour() {
+        let want = [
+            "Night", "Night", "Dawn", "Morning", "Morning", "Morning", "Morning", "Midday",
+            "Midday", "Midday", "Midday", "Midday", "Dusk", "Night", "Night", "Night",
+        ];
+        for h in 0..16u64 {
+            assert_eq!(time_of_day_label(h).0, want[h as usize], "hour {h}");
+        }
+        assert_eq!(time_of_day_label(16).0, "Night");
+    }
+
+    /// Outdoors: night is clearly darker and bluer than day, dusk is in
+    /// between; the status bar, candle and message bar keep their colours.
+    #[test]
+    fn outdoor_night_darkens_world_but_not_hud_with_amiga_files() {
+        let settings = Settings {
+            view: settings::View::Full,
+            ..Settings::default()
+        };
+        let Some(mut g) = amiga_game(settings) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        g.state.inside = None;
+        g.state.dungeon = None;
+        g.player.x = 1833 * 8 + 4;
+        g.player.y = 1426 * 8 + 4;
+        g.state.message = None;
+        set_hour(&mut g, 6);
+        let day = render(&mut g);
+        set_hour(&mut g, 12);
+        let dusk = render(&mut g);
+        set_hour(&mut g, 14);
+        let night = render(&mut g);
+        let (bd, bk, bn) = (
+            brightness(&day, 10, 189),
+            brightness(&dusk, 10, 189),
+            brightness(&night, 10, 189),
+        );
+        assert!(
+            bk < bd * 0.95 && bk > bn,
+            "dusk {bk} between day {bd} and night {bn}"
+        );
+        assert!(bn < bd * 0.7, "night {bn} clearly darker than day {bd}");
+        assert!(bn > bd * 0.35, "night {bn} still readable (day {bd})");
+        // Blue shift at night: blue falls less than red.
+        let chan = |f: &Frame, k: usize| -> f64 {
+            let mut s = 0f64;
+            for y in 10..189 {
+                for x in 0..f.w {
+                    s += f.px[(y * f.w + x) * 3 + k] as f64;
+                }
+            }
+            s
+        };
+        assert!(chan(&night, 2) / chan(&day, 2) > chan(&night, 0) / chan(&day, 0));
+        // Status bar identical day vs night (same HP, gold).
+        let row = |f: &Frame, y: usize| f.px[y * f.w * 3..(y + 1) * f.w * 3].to_vec();
+        // The time label changes, so compare the HP/gold part on the right.
+        let right = |f: &Frame| {
+            let r = row(f, 3);
+            r[(f.w - 80) * 3..].to_vec()
+        };
+        assert_eq!(right(&day), right(&night), "HP/gold unchanged at night");
+        assert_eq!(row(&day, 0), row(&night, 0));
+        // Candle area (top right, below the bar) unchanged.
+        for y in 18..56 {
+            let d = row(&day, y);
+            let n = row(&night, y);
+            // The candle (saucer cx-6..=cx+6, cx = w-10); the quest compass
+            // is off by default.
+            assert_eq!(
+                &d[(day.w - 14) * 3..(day.w - 5) * 3],
+                &n[(night.w - 14) * 3..(night.w - 5) * 3],
+                "candle row {y}"
+            );
+        }
+    }
+
+    /// Building interiors and dungeons keep their own light at night.
+    #[test]
+    fn indoors_and_dungeons_stay_lit_at_night_with_amiga_files() {
+        let settings = Settings {
+            view: settings::View::Full,
+            ..Settings::default()
+        };
+        let Some(mut g) = amiga_game(settings) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let i = g
+            .world
+            .placements
+            .list
+            .iter()
+            .position(|p| p.slot == 16)
+            .expect("building 16");
+        let pl = g.world.placements.list[i];
+        g.state.inside = Some(Inside {
+            placement: i,
+            layer: 3usize.min(g.world.layers(i).saturating_sub(1)),
+        });
+        g.player.x = (pl.x as i64 + 8) * 8 + 4;
+        g.player.y = (pl.y as i64 + 8) * 8 + 4;
+        g.state.message = None;
+        set_hour(&mut g, 6);
+        let day = render(&mut g);
+        set_hour(&mut g, 14);
+        let night = render(&mut g);
+        let world = |f: &Frame| f.px[10 * f.w * 3..189 * f.w * 3].to_vec();
+        assert_eq!(world(&day), world(&night), "interior unchanged at night");
+
+        g.state.inside = None;
+        g.enter_area(2);
+        assert_eq!(g.state.dungeon, Some(2));
+        g.state.message = None;
+        set_hour(&mut g, 6);
+        let day = render(&mut g);
+        set_hour(&mut g, 14);
+        let night = render(&mut g);
+        assert_eq!(world(&day), world(&night), "dungeon unchanged at night");
+    }
+
+    /// At 320 px the place text stops before the time-of-day label, which
+    /// stops before HP/gold, in every view.
+    #[test]
+    fn status_bar_layout_never_overlaps_with_amiga_files() {
+        for view in [
+            settings::View::Classic,
+            settings::View::Full,
+            settings::View::Wide,
+            settings::View::Full2x,
+            settings::View::Wide2x,
+        ] {
+            let settings = Settings {
+                view,
+                ..Settings::default()
+            };
+            let Some(mut g) = amiga_game(settings) else {
+                eprintln!("TOL_AMIGA not set; skipped");
+                return;
+            };
+            for h in 0..16u64 {
+                set_hour(&mut g, h);
+                let f = render(&mut g);
+                let status = format!("HP {:2} G{:3}", g.combat.health(), g.items.gold);
+                let sx = f.w - (status.len() * 8 + 14);
+                let (tod, colour) = time_of_day_label(h);
+                let tx0 = sx - (tod.len() * 6 + 10);
+                let has = |x0: usize, x1: usize, c: [u8; 3]| {
+                    (1..8).any(|y| {
+                        (x0..x1).any(|x| {
+                            let i = (y * f.w + x) * 3;
+                            f.px[i..i + 3] == c
+                        })
+                    })
+                };
+                assert!(
+                    has(tx0, tx0 + tod.len() * 6, colour),
+                    "{view:?} hour {h}: label drawn"
+                );
+                // Gap between the label and HP is black.
+                assert!(
+                    !has(tx0 + tod.len() * 6, sx, [255, 255, 255])
+                        && !(1..8).any(|y| (tx0 + tod.len() * 6..sx).any(|x| {
+                            let i = (y * f.w + x) * 3;
+                            f.px[i..i + 3] != [0, 0, 0]
+                        })),
+                    "{view:?} hour {h}: gap after label"
+                );
+                // Nothing but black between the (clipped) place text and the label.
+                assert!(
+                    !(1..8).any(|y| (tx0 - 4..tx0).any(|x| {
+                        let i = (y * f.w + x) * 3;
+                        f.px[i..i + 3] != [0, 0, 0]
+                    })),
+                    "{view:?} hour {h}: place text runs into label"
+                );
+            }
+        }
     }
 }
