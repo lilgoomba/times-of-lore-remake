@@ -44,6 +44,11 @@ pub fn idle_frame(p: &Person, frames: usize, update: u64) -> Option<usize> {
     Some(((update / IDLE_FRAME_UPDATES + p.slot as u64) % frames as u64) as usize)
 }
 
+/// Kind of the castle guards, with one front-facing cell (123).
+pub const CASTLE_GUARD: u8 = 27;
+/// Kind of the guards that have walk frames (cells 115-122).
+pub const GUARD_WITH_WALK_FRAMES: usize = 26;
+
 /// AI states (`$1165C`).
 pub const WALKING: i16 = 0;
 pub const STANDING: i16 = 2;
@@ -246,6 +251,32 @@ impl People {
             .min()
             .unwrap_or(base + 1);
         (base, (next - base).clamp(1, 4))
+    }
+
+    /// The sprite cell drawn for a person, before any idle animation.
+    ///
+    /// The castle guards (kind 27) have one cell, a guard seen from the
+    /// front, for every facing: the game never gave them walk frames,
+    /// so a patrolling or wandering guard (the one in the basement of
+    /// Ganestor's castle, slot `$26`) slides along without moving its
+    /// legs or turning. While such a guard walks, wanders or fights it
+    /// is drawn with the walk frames of the other guards (kind 26, the
+    /// same figure in the same colours, two steps per facing) [tol].
+    /// Standing guards keep their own cell.
+    pub fn sprite_cell(&self, p: &Person) -> usize {
+        let (base, n) = self.cell(p);
+        let moving = matches!(p.state, WALKING | 1 | WANDERING);
+        if p.kind == CASTLE_GUARD && moving && n <= 1 {
+            if let Some(c) = self.kind_cells.get(GUARD_WITH_WALK_FRAMES) {
+                let base = c[(p.dir & 3) as usize] as usize;
+                let n = self
+                    .kind_frames
+                    .get(GUARD_WITH_WALK_FRAMES)
+                    .map_or(2, |&n| (n as usize).max(1));
+                return base + (p.frame as usize % n);
+            }
+        }
+        base + (p.frame as usize % n.max(1))
     }
 
     /// People within talking reach of the player's centre tile.
@@ -953,5 +984,55 @@ mod tests {
         assert_eq!(idle_frame(&p, 1, 0), None);
         p.kind = 2;
         assert!(idle_frame(&p, 3, 0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod castle_guard_tests {
+    use super::*;
+
+    #[test]
+    fn moving_castle_guards_use_the_guards_walk_frames() {
+        let mut kind_cells = vec![[0u16; 4]; 32];
+        kind_cells[26] = [115, 121, 119, 117];
+        kind_cells[27] = [123; 4];
+        let mut kind_frames = vec![1u8; 32];
+        kind_frames[26] = 2;
+        let people = People {
+            kind_cells,
+            kind_frames,
+            ..People::default()
+        };
+        let guard = |kind: u8, dir: u8, frame: u8, state: i16| Person {
+            slot: 0x26,
+            x: 0,
+            y: 0,
+            home: (0, 0),
+            kind,
+            dir,
+            layer: 1,
+            building: 18,
+            gone: false,
+            frame,
+            state,
+            pc: 0,
+            target: None,
+            steps: 0,
+            sub: (0, 0),
+            flash: 0,
+        };
+        // Standing: its own front-facing cell.
+        assert_eq!(people.sprite_cell(&guard(27, 0, 0, STANDING)), 123);
+        // Wandering, walking and fighting: the walk frames of its facing.
+        for state in [WALKING, 1, WANDERING] {
+            let seen: std::collections::BTreeSet<usize> = (0..4u8)
+                .map(|f| people.sprite_cell(&guard(27, 3, f, state)))
+                .collect();
+            assert_eq!(seen, [117, 118].into_iter().collect(), "state {state}");
+            assert_eq!(people.sprite_cell(&guard(27, 1, 1, state)), 122);
+            assert_eq!(people.sprite_cell(&guard(27, 2, 0, state)), 119);
+        }
+        // Other kinds are unchanged.
+        assert_eq!(people.sprite_cell(&guard(26, 0, 1, WALKING)), 116);
     }
 }

@@ -1120,12 +1120,12 @@ impl Game {
     /// One person.
     pub(crate) fn draw_person(&self, f: &mut Frame, i: usize, cx: i64, cy: i64) {
         let p = self.people.list[i];
-        let (base, n) = self.people.cell(&p);
-        let mut cell = base + (p.frame as usize % n.max(1));
+        let (_, n) = self.people.cell(&p);
+        let mut cell = self.people.sprite_cell(&p);
         if self.settings.idle_animations {
             let update = self.play_ticks / crate::game::UPDATE_TICKS;
             if let Some(f) = crate::npcs::idle_frame(&p, n, update) {
-                cell = base + f;
+                cell = self.people.cell(&p).0 + f;
             }
         }
         if let Some(s) = self.world.cells.get(cell) {

@@ -370,14 +370,30 @@ fn load(args: &Args) -> Loaded {
 /// of a castle gate, near a row of houses. Searched outwards for a free
 /// spot.
 const DEFAULT_START: (i64, i64) = (5300, 4900);
-/// How long a message stays on screen, in ticks.
+/// How long a message stays on screen, in ticks, at least.
 const MESSAGE_TICKS: u32 = 150;
+/// Ticks added per character of a message: a long story line or
+/// quest-item text needs longer than a short notice to be read (4
+/// ticks a character, as for the dialogue box).
+const MESSAGE_TICKS_PER_CHAR: u32 = 4;
+/// The longest a message stays (ticks).
+const MESSAGE_MAX_TICKS: u32 = 600;
+/// Messages waiting to be shown after the current one, at most.
+const MESSAGE_QUEUE_MAX: usize = 4;
+
+/// How long the bottom-bar message `m` stays, in ticks.
+pub(crate) fn message_ticks(m: &str) -> u32 {
+    (m.chars().count() as u32 * MESSAGE_TICKS_PER_CHAR).clamp(MESSAGE_TICKS, MESSAGE_MAX_TICKS)
+}
 
 /// Where the player is, besides the position: outdoors or in a building.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
     inside: Option<Inside>,
     message: Option<(String, u32)>,
+    /// Messages said while another was showing, oldest first: they are
+    /// shown one after another instead of replacing it [tol].
+    message_queue: std::collections::VecDeque<String>,
     /// The dungeon area (2, 3) or the tower top (9) the player is in:
     /// outdoor map, second tile bank (`$111F2`, `$111F4`).
     pub(crate) dungeon: Option<u8>,
@@ -405,8 +421,33 @@ pub(crate) const EXIT_PX: i32 = 7 * 4;
 pub(crate) const BED_EXIT_PX: i32 = 2000 * 4;
 
 impl State {
+    /// Shows a bottom-bar message. If another message is still showing
+    /// (a quest item's text, say) the new one waits its turn, so a
+    /// notice such as "added to fast travel" or a hunger reminder never
+    /// wipes a story message off the screen before it can be read.
     fn say(&mut self, m: impl Into<String>) {
-        self.message = Some((m.into(), MESSAGE_TICKS));
+        let m = m.into();
+        match &self.message {
+            Some((cur, _)) if *cur != m => {
+                if self.message_queue.len() < MESSAGE_QUEUE_MAX && !self.message_queue.contains(&m)
+                {
+                    self.message_queue.push_back(m);
+                }
+            }
+            Some(_) => {}
+            None => {
+                let t = message_ticks(&m);
+                self.message = Some((m, t));
+            }
+        }
+    }
+
+    /// The showing message has run out: the next queued one, if any.
+    fn next_message(&mut self) {
+        self.message = self.message_queue.pop_front().map(|m| {
+            let t = message_ticks(&m);
+            (m, t)
+        });
     }
 }
 
@@ -1309,7 +1350,7 @@ impl Game {
         if let Some((_, t)) = &mut self.state.message {
             *t = t.saturating_sub(1);
             if *t == 0 {
-                self.state.message = None;
+                self.state.next_message();
             }
         }
     }
@@ -4868,10 +4909,16 @@ mod playtest_fixes_3_tests {
         g.menu_nav(menu::Nav::Confirm);
         assert!(!g.combat.night(), "should now be daytime");
         assert_eq!(g.combat.hour(), 3, "daybreak starts at hour 3");
-        assert_eq!(
-            g.state.message.as_ref().map(|(m, _)| m.as_str()),
-            Some("You wait until daybreak.")
-        );
+        // The daybreak line follows the nightfall line, which keeps its
+        // own time on screen (messages queue).
+        let mut seen_daybreak =
+            g.state.message.as_ref().map(|(m, _)| m.as_str()) == Some("You wait until daybreak.");
+        for _ in 0..MESSAGE_MAX_TICKS * 2 {
+            g.tick(Input::default());
+            seen_daybreak |= g.state.message.as_ref().map(|(m, _)| m.as_str())
+                == Some("You wait until daybreak.");
+        }
+        assert!(seen_daybreak, "'You wait until daybreak.' is shown");
 
         // Classic mode keeps the original command menu without the QoL wait entry.
         g.settings = g.settings.with_classic_rules();
@@ -4968,5 +5015,152 @@ mod playtest_fixes_3_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_and_message_tests {
+    use super::*;
+
+    fn new_game(path: &std::ffi::OsStr) -> Game {
+        let src = tol_amiga::source::AmigaSource::open(Path::new(path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        g
+    }
+
+    /// The guard in the basement of Ganestor's castle (slot `$26`, kind
+    /// 27) wanders from hour 15 and patrols from hour 0: while it moves,
+    /// its sprite goes through several walk frames.
+    #[test]
+    fn ganestor_basement_guard_walks_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let mut g = new_game(&path);
+        let i = g.people.by_slot(0x26).expect("the basement guard");
+        let mut moving_cells = std::collections::BTreeSet::new();
+        let mut moves = 0;
+        let mut last = (g.people.list[i].x, g.people.list[i].y);
+        for _ in 0..520_000u64 {
+            g.tick(Input::default());
+            let p = g.people.list[i];
+            if (p.x, p.y) != last {
+                moves += 1;
+                last = (p.x, p.y);
+            }
+            if matches!(p.state, npcs::WALKING | 1 | npcs::WANDERING) {
+                moving_cells.insert(g.people.sprite_cell(&p));
+                assert_eq!(p.kind, npcs::CASTLE_GUARD);
+            } else {
+                assert_eq!(g.people.sprite_cell(&p), 123, "standing: its own cell");
+            }
+        }
+        assert!(moves > 100, "the guard walks: {moves} steps");
+        assert!(
+            moving_cells.len() >= 4,
+            "the walking guard shows several walk frames: {moving_cells:?}"
+        );
+    }
+
+    /// Taking the Tablet shows its story text in the bottom bar; the
+    /// "added to fast travel" notice for Ganestor on the next tick waits
+    /// until the Tablet text has had its full time.
+    #[test]
+    fn quest_item_text_is_not_cut_short_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let mut g = new_game(&path);
+        for _ in 0..200 {
+            g.tick(Input::default());
+        }
+        let s = g
+            .items
+            .slots
+            .iter()
+            .position(|s| s.ty == tol_amiga::story::TABLET)
+            .unwrap();
+        let it = g.items.slots[s];
+        let k = g
+            .world
+            .placements
+            .list
+            .iter()
+            .position(|q| q.slot as i16 == it.building)
+            .unwrap();
+        g.state.inside = Some(world::Inside {
+            placement: k,
+            layer: (it.layer ^ 3) as usize,
+        });
+        g.player.x = it.x as i64 * 8 + 4;
+        g.player.y = it.y as i64 * 8 + 4;
+        g.do_pick(menu::Pick::Take, s);
+        // Each message shown, with how many ticks it stayed, while the
+        // player keeps walking (held movement does not dismiss them).
+        let mut seq: Vec<(String, u32)> = Vec::new();
+        let note = |seq: &mut Vec<(String, u32)>, m: Option<String>| {
+            if let Some(m) = m {
+                match seq.last_mut() {
+                    Some((last, n)) if *last == m => *n += 1,
+                    _ => seq.push((m, 1)),
+                }
+            }
+        };
+        note(&mut seq, g.state.message.clone().map(|m| m.0));
+        for _ in 0..1500 {
+            g.tick(Input { dx: 1, dy: 0 });
+            note(&mut seq, g.state.message.clone().map(|m| m.0));
+        }
+        let texts: Vec<&str> = seq.iter().map(|(m, _)| m.as_str()).collect();
+        let pick = texts
+            .iter()
+            .position(|m| m.starts_with("You pick up the Tablet"))
+            .unwrap_or_else(|| panic!("pickup line: {seq:?}"));
+        let story = texts
+            .iter()
+            .position(|m| m.starts_with("Grasping the Tablet"))
+            .unwrap_or_else(|| panic!("story line: {seq:?}"));
+        let travel = texts
+            .iter()
+            .position(|m| m.contains("fast travel"))
+            .unwrap_or_else(|| panic!("fast travel notice: {seq:?}"));
+        assert!(pick < story && story < travel, "in order: {seq:?}");
+        for k in [pick, story] {
+            let (m, n) = &seq[k];
+            assert!(
+                *n + 1 >= message_ticks(m),
+                "{m:?} stays {} ticks, shown {n}",
+                message_ticks(m)
+            );
+        }
+        assert!(message_ticks(texts[story]) > MESSAGE_TICKS);
+    }
+
+    /// Bottom-bar messages queue behind the one showing, last long
+    /// enough to read, and held movement does not dismiss them.
+    #[test]
+    fn messages_queue_and_scale_with_length() {
+        let mut st = State::default();
+        st.say("short");
+        assert_eq!(st.message.as_ref().map(|m| m.1), Some(MESSAGE_TICKS));
+        let long = "Grasping the Tablet, it begins to vibrate. A deep voice intones, ask of a matter of importance and it will be answered.";
+        st.say(long);
+        assert_eq!(st.message.as_ref().unwrap().0, "short", "not replaced");
+        st.say(long);
+        assert_eq!(st.message_queue.len(), 1, "no duplicates");
+        st.next_message();
+        assert_eq!(st.message.as_ref().unwrap().0, long);
+        assert_eq!(st.message.as_ref().unwrap().1, message_ticks(long));
+        assert!(message_ticks(long) >= 440);
+        assert_eq!(message_ticks(&"x".repeat(1000)), MESSAGE_MAX_TICKS);
+        st.next_message();
+        assert!(st.message.is_none());
     }
 }
