@@ -674,6 +674,31 @@ impl Game {
     }
 }
 
+/// The game hour recorded in a saved story memory (`offset:hex` runs),
+/// for saves from before the clock was saved directly. The WHDLoad
+/// build keeps the hour at `$112E2`, the ADF build at `$11244`; a save
+/// only lists bytes that differ from a new game (hour 6).
+pub(crate) fn saved_hour(story: &str) -> Option<u8> {
+    const HOURS: [usize; 2] = [0x112E2, 0x11244];
+    let mut hour = None;
+    for run in story.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+        let Some((o, hex)) = run.split_once(':') else {
+            continue;
+        };
+        let Ok(o) = usize::from_str_radix(o, 16) else {
+            continue;
+        };
+        for &h in &HOURS {
+            if h >= o && (h - o) * 2 + 2 <= hex.len() {
+                if let Ok(v) = u8::from_str_radix(&hex[(h - o) * 2..(h - o) * 2 + 2], 16) {
+                    hour = Some(v % 16);
+                }
+            }
+        }
+    }
+    hour.or(Some(crate::combat::START_HOUR as u8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

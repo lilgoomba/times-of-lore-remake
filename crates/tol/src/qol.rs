@@ -498,6 +498,7 @@ impl Game {
                 .unwrap_or_default(),
             explored: self.explored.to_hex(),
             prince: self.prince_visited,
+            clock: Some(self.combat.clock),
         }
     }
 
@@ -566,6 +567,15 @@ impl Game {
         self.people.keywords = g.keywords.clone();
         self.hunger = g.hunger.unwrap_or(crate::HUNGER_START);
         self.restore_plot(g);
+        // The clock: saved directly, or (older saves) the hour kept in
+        // the story memory, which the two AM-GAME builds store at
+        // different addresses.
+        if let Some(c) = g.clock {
+            self.combat.clock = c;
+        } else if let Some(h) = crate::story::saved_hour(&g.story.0) {
+            let hour_ticks = crate::combat::HOUR_TICKS;
+            self.combat.clock = (h as u64 + 16 - crate::combat::START_HOUR) % 16 * hour_ticks;
+        }
         // Saves from before the drop fix can hold an unnamed item (43).
         self.items.remove_unnamed();
         self.explored = crate::map::Explored::from_hex(&g.explored);

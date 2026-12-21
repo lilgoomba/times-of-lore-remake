@@ -93,6 +93,9 @@ pub struct SaveGame {
     pub explored: String,
     /// The Prince has been spoken to.
     pub prince: bool,
+    /// The day clock (ticks since hour 6); `None` in older saves, which
+    /// kept the hour only in the story memory.
+    pub clock: Option<u64>,
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -133,6 +136,9 @@ impl SaveGame {
         }
         if self.prince {
             s += "prince = 1\n";
+        }
+        if let Some(c) = self.clock {
+            s += &format!("clock = {c}\n");
         }
         s += &format!("gone = {}\n", list(&self.gone, ","));
         let clean = |v: &[String]| -> Vec<String> {
@@ -184,6 +190,7 @@ impl SaveGame {
                 "score" => g.score = num(k, v)?.clamp(0, 999_999) as u32,
                 "story" => g.story.0 = v.to_string(),
                 "story_map" => g.story.1 = v.to_string(),
+                "clock" => g.clock = Some(num(k, v)?.max(0) as u64),
                 "items" => {
                     g.items = v
                         .split(';')
@@ -315,6 +322,7 @@ mod tests {
             story: ("3a:0102,1f0:ff".into(), "23ec4:17".into()),
             explored: "0003".into(),
             prince: true,
+            clock: None,
         }
     }
 

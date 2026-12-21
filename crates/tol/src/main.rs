@@ -390,6 +390,8 @@ pub(crate) fn message_ticks(m: &str) -> u32 {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
     inside: Option<Inside>,
+    /// Stairs changed the floor during this movement step.
+    took_stairs: bool,
     message: Option<(String, u32)>,
     /// Messages said while another was showing, oldest first: they are
     /// shown one after another instead of replacing it [tol].
@@ -516,7 +518,15 @@ impl Terrain for WorldTerrain<'_> {
                 if let (Some(ins), Some(plot)) = (self.state.inside, self.plot.as_deref_mut()) {
                     if ins.placement == i && !w.in_entrance_row(tx, ty) {
                         use tol_amiga::story::adf;
-                        let slot = w.placements.list[i].slot;
+                        let mut slot = w.placements.list[i].slot;
+                        // The door code returns at once for building 18
+                        // (Ganestor Castle), so its basement wall lever
+                        // never ran. The lever works the same hidden
+                        // passage as the Ganestor inn basement lever, so
+                        // run that lever's code for it.
+                        if slot == 18 && ins.layer == 2 && (tx, ty) == (1899, 1379) {
+                            slot = 36;
+                        }
                         plot.m.set_var16(adf::PLAYER_BUILDING, slot as u16);
                         plot.m.set_var16(adf::PLAYER_FLOOR, (ins.layer ^ 3) as u16);
                         for k in 0..items::PACK_SIZE {
@@ -614,6 +624,7 @@ impl Terrain for WorldTerrain<'_> {
                     return false;
                 }
                 self.state.inside = Some(Inside { layer, ..ins });
+                self.state.took_stairs = true;
                 self.state.say(if attr == Attr::StairsUp {
                     "You take the stairs up."
                 } else {
@@ -622,6 +633,117 @@ impl Terrain for WorldTerrain<'_> {
                 true
             }
             _ => true,
+        }
+    }
+}
+
+/// Whether the 3x3 body around pixel (x, y) overlaps no blocked tile on
+/// the current floor.
+fn body_clear(world: &Overworld, inside: Option<Inside>, dungeon: bool, x: i64, y: i64) -> bool {
+    let (tx, ty) = (x.div_euclid(game::TILE_PX), y.div_euclid(game::TILE_PX));
+    (-1..=1).all(|dy| {
+        (-1..=1).all(|dx| {
+            Attr::from_value(world.attr_view(tx + dx, ty + dy, inside, dungeon) & !0x08)
+                != Attr::Blocked
+        })
+    })
+}
+
+impl Game {
+    /// After taking stairs, the player keeps their position, but the
+    /// staircase on the destination floor can sit differently against
+    /// the walls (the Temple of Angor's upper stairs, for one). If the
+    /// body would overlap a wall there, move it to the nearest spot
+    /// where it stands clear, preferring open floor over a stair tile.
+    fn settle_stair_landing(&mut self) {
+        let inside = self.state.inside;
+        let dungeon = self.state.dungeon.is_some();
+        if inside.is_none()
+            || body_clear(&self.world, inside, dungeon, self.player.x, self.player.y)
+        {
+            return;
+        }
+        let (cx, cy) = self.player.tile();
+        let mut best: Option<(u8, i64, i64, i64)> = None;
+        for r in 1..=6i64 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dy.abs()) != r {
+                        continue;
+                    }
+                    let (tx, ty) = (cx + dx, cy + dy);
+                    let (x, y) = (
+                        tx * game::TILE_PX + game::TILE_PX / 2,
+                        ty * game::TILE_PX + game::TILE_PX / 2,
+                    );
+                    if !body_clear(&self.world, inside, dungeon, x, y) {
+                        continue;
+                    }
+                    let a = Attr::from_value(self.world.attr_view(tx, ty, inside, dungeon) & !0x08);
+                    let rank = if a == Attr::Open { 0 } else { 1 };
+                    let dist = (x - self.player.x).pow(2) + (y - self.player.y).pow(2);
+                    let cand = (rank, dist, x, y);
+                    if best.map_or(true, |b| (cand.0, cand.1) < (b.0, b.1)) {
+                        best = Some(cand);
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        if let Some((_, _, x, y)) = best {
+            self.player.x = x;
+            self.player.y = y;
+        }
+    }
+}
+
+/// `s` cut to `room` characters, at a word boundary when it must be cut.
+fn fit_words(s: &str, room: usize) -> String {
+    if s.chars().count() <= room {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(room).collect();
+    match cut.rfind(' ') {
+        Some(i) if i > 0 => cut[..i].trim_end_matches([',', ' ']).to_string(),
+        _ => cut,
+    }
+}
+
+impl Game {
+    /// The place name shown on the status bar.
+    fn status_place(&self) -> String {
+        if let Some(d) = self.state.dungeon {
+            return if d == play::TOWER_TOP {
+                "Archmage's Tower".into()
+            } else {
+                "Dungeon".into()
+            };
+        }
+        let Some(ins) = self.state.inside else {
+            return match self.here() {
+                Some(t) => t.name.to_string(),
+                None => "Wilds".into(),
+            };
+        };
+        let pl = self.world.placements.list[ins.placement];
+        match pl.slot {
+            0 => return "Eralan Inn".into(),
+            1 => return "Eralan Castle".into(),
+            6 => return "Archmage's Tower".into(),
+            14 => return "Shadowpeak".into(),
+            18 => return "Ganestor Castle".into(),
+            28 => return "Last Hope Inn".into(),
+            36 => return "Ganestor Inn".into(),
+            46 => return "Temple of Angor".into(),
+            _ => {}
+        }
+        let town = travel::TOWNS.iter().find(|t| t.slots.contains(&pl.slot));
+        match town {
+            Some(t) if pl.piece == 1 => format!("{} Inn", t.name),
+            Some(t) => t.name.to_string(),
+            None => "Indoors".into(),
         }
     }
 }
@@ -1270,6 +1392,10 @@ impl Game {
                     break;
                 }
             }
+            if self.state.took_stairs {
+                self.state.took_stairs = false;
+                self.settle_stair_landing();
+            }
             if input == Input::default() || moved {
                 self.npc_push = 0;
             } else if has_npcs {
@@ -1509,27 +1635,13 @@ impl Game {
 
     fn draw_hud(&mut self, f: &mut Frame) {
         let p = self.player;
-        let inside = self.state.inside;
         f.fill_rect(0, 0, f.w, 9, [0, 0, 0]);
-        let place = match inside {
-            Some(ins) => {
-                let pl = self.world.placements.list[ins.placement];
-                format!(
-                    "building {} (piece {}) layer {}",
-                    pl.slot, pl.piece, ins.layer
-                )
-            }
-            None if self.state.dungeon.is_some() => "dungeon".into(),
-            None => match self.here() {
-                Some(t) => format!("outdoors, {}", t.name),
-                None => "outdoors".into(),
-            },
-        };
+        let place = self.status_place();
         let (tx, ty) = p.tile();
-        let hud = format!(
-            "{tx},{ty}  {place}{}",
-            if self.collision { "" } else { "  FREE" }
-        );
+        let mut hud = place;
+        if !self.collision {
+            hud += "  FREE";
+        }
         let status = format!("HP {:2} G{:3}", self.combat.health(), self.items.gold);
         let sx = f.w.saturating_sub(status.len() * 8 + 14);
         // Time of day, just left of the health and gold.
@@ -1537,7 +1649,14 @@ impl Game {
         let tx0 = sx.saturating_sub(tod.len() * 6 + 10);
         // The place text stops short of the time of day.
         let room = tx0.saturating_sub(4 + 2) / 6;
-        let hud: String = hud.chars().take(room).collect();
+        // Wider views have room for the coordinates after the place.
+        if f.w > 320 {
+            let coords = format!("{hud}  {tx},{ty}");
+            if coords.chars().count() <= room {
+                hud = coords;
+            }
+        }
+        let hud = fit_words(&hud, room);
         f.text(2, 1, &hud, [255, 255, 255]);
         f.fill_rect(
             tx0.saturating_sub(4),
@@ -4042,7 +4161,7 @@ mod idle_tests {
 mod map_tests {
     use super::*;
 
-    fn game(settings: Settings) -> Option<Game> {
+    pub(crate) fn game(settings: Settings) -> Option<Game> {
         let path = std::env::var_os("TOL_AMIGA")?;
         let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
         let world = Overworld::load(&src).unwrap();
@@ -5494,5 +5613,385 @@ mod day_night_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod playtest_fixes_5_tests {
+    use super::*;
+
+    fn place_index(g: &Game, slot: usize) -> usize {
+        g.world
+            .placements
+            .list
+            .iter()
+            .position(|p| p.slot == slot)
+            .expect("building slot")
+    }
+
+    fn clear(g: &Game) -> bool {
+        body_clear(
+            &g.world,
+            g.state.inside,
+            g.state.dungeon.is_some(),
+            g.player.x,
+            g.player.y,
+        )
+    }
+
+    /// Every staircase of every building, walked onto from each side and
+    /// every alignment: the landing on the destination floor never
+    /// overlaps a wall.
+    #[test]
+    fn every_staircase_lands_clear_of_walls_with_amiga_files() {
+        let Some(_) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let mut total = 0;
+        let mut bad = Vec::new();
+        let mut temple = std::collections::BTreeSet::new();
+        let base = map_tests::game(Settings::default()).unwrap();
+        // One loaded game, reset before every attempt: loading the game
+        // files again for each attempt made this test take many minutes
+        // in debug builds.
+        let mut g = map_tests::game(Settings::default()).unwrap();
+        let (player0, state0, people0) = (g.player, g.state.clone(), g.people.clone());
+        let places: Vec<(usize, usize)> = base
+            .world
+            .placements
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.slot))
+            .collect();
+        for (idx, slot) in places {
+            let (w, h) = base.world.piece_size(idx);
+            for layer in 0..base.world.layers(idx) {
+                for ly in 0..h as i64 {
+                    for lx in 0..w as i64 {
+                        let p = base.world.placements.list[idx];
+                        let (tx, ty) = (p.x as i64 + lx, p.y as i64 + ly);
+                        let a = Attr::from_value(base.world.attr_view(
+                            tx,
+                            ty,
+                            Some(Inside {
+                                placement: idx,
+                                layer,
+                            }),
+                            false,
+                        ));
+                        if !matches!(a, Attr::StairsUp | Attr::StairsDown) {
+                            continue;
+                        }
+                        for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                            for back in [2, 3] {
+                                for off in 0..8 {
+                                    g.player = player0;
+                                    g.state = state0.clone();
+                                    g.people = people0.clone();
+                                    let (sx, sy) = (tx - back * dx, ty - back * dy);
+                                    g.state.inside = Some(Inside {
+                                        placement: idx,
+                                        layer,
+                                    });
+                                    g.state.dungeon = None;
+                                    g.state.area = None;
+                                    if dx != 0 {
+                                        g.player.x = sx * 8 + 4;
+                                        g.player.y = sy * 8 + off;
+                                    } else {
+                                        g.player.x = sx * 8 + off;
+                                        g.player.y = sy * 8 + 4;
+                                    }
+                                    if !clear(&g) {
+                                        continue;
+                                    }
+                                    let before = g.state.inside;
+                                    for _ in 0..40 {
+                                        g.tick(Input {
+                                            dx: dx as i32,
+                                            dy: dy as i32,
+                                        });
+                                        if g.state.inside != before || g.state.area.is_some() {
+                                            break;
+                                        }
+                                    }
+                                    if g.state.inside == before || g.state.area.is_some() {
+                                        continue;
+                                    }
+                                    let Some(ins) = g.state.inside else {
+                                        continue;
+                                    };
+                                    total += 1;
+                                    if slot == 46 {
+                                        temple.insert((layer, ins.layer));
+                                    }
+                                    if !clear(&g) {
+                                        bad.push(format!(
+                                            "slot {slot} L{layer} stair ({tx},{ty}) dir {dx},{dy}: landed {:?} L{}",
+                                            g.player.tile(),
+                                            ins.layer
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(total > 300, "stair transitions tried: {total}");
+        assert!(bad.is_empty(), "stair landings overlapping walls: {bad:#?}");
+        assert!(
+            temple.contains(&(1, 0)) && temple.contains(&(0, 1)),
+            "{temple:?}"
+        );
+    }
+
+    /// The Temple of Angor upper floor: after climbing up, the player can
+    /// walk away from the stairs.
+    #[test]
+    fn temple_upper_stairs_do_not_trap_with_amiga_files() {
+        let Some(mut g) = map_tests::game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let idx = place_index(&g, 46);
+        for off in 0..8 {
+            g.state.inside = Some(Inside {
+                placement: idx,
+                layer: 1,
+            });
+            g.player.x = 1866 * 8 + 4;
+            g.player.y = 339 * 8 + off;
+            for _ in 0..40 {
+                g.tick(Input { dx: -1, dy: 0 });
+                if g.state.inside.map(|i| i.layer) != Some(1) {
+                    break;
+                }
+            }
+            assert_eq!(g.state.inside.map(|i| i.layer), Some(0), "climbed up");
+            assert!(clear(&g), "landing clear at off {off}");
+            // People walking by can block a passage for a while; the
+            // trap this checks for is the walls around the stairs.
+            for p in g.people.list.iter_mut() {
+                p.gone = true;
+            }
+            let start = g.player.tile();
+            let mut far = 0;
+            for (dx, dy) in [(1, 0), (0, 1), (0, -1), (-1, 0)] {
+                let (x0, y0, i0) = (g.player.x, g.player.y, g.state.inside);
+                for _ in 0..80 {
+                    g.tick(Input { dx, dy });
+                }
+                if g.state.inside == i0 {
+                    let t = g.player.tile();
+                    far = far.max((t.0 - start.0).abs() + (t.1 - start.1).abs());
+                }
+                g.player.x = x0;
+                g.player.y = y0;
+                g.state.inside = i0;
+            }
+            assert!(far >= 3, "off {off}: can walk away (far {far})");
+        }
+    }
+
+    #[test]
+    fn quest_compass_exit_on_each_floor_with_amiga_files() {
+        let Some(mut g) = map_tests::game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        for slot in [1usize, 18, 36, 46] {
+            let idx = place_index(&g, slot);
+            let piece = g.world.placements.list[idx].piece;
+            let ground = g.world.placements.entry_layer[piece] as usize;
+            assert_eq!(ground, 1, "slot {slot} ground floor is layer 1");
+            assert_eq!(g.world.layers(idx), 3);
+            for layer in 0..3 {
+                let ins = Inside {
+                    placement: idx,
+                    layer,
+                };
+                g.state.inside = Some(ins);
+                let t = g
+                    .building_exit_tile(ins)
+                    .unwrap_or_else(|| panic!("slot {slot} L{layer}: exit tile"));
+                let a = Attr::from_value(g.world.attr_view(t.0, t.1, Some(ins), false));
+                let ok = match layer.cmp(&ground) {
+                    std::cmp::Ordering::Equal => matches!(a, Attr::Door | Attr::Exit),
+                    std::cmp::Ordering::Less => a == Attr::StairsDown,
+                    std::cmp::Ordering::Greater => a == Attr::StairsUp,
+                };
+                // The Ganestor inn upstairs (layer 0) has no stairs; its
+                // doors are the way down.
+                let ok = ok || (slot == 36 && layer == 0 && a == Attr::Door);
+                assert!(ok, "slot {slot} L{layer}: exit {t:?} is {a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_three_wall_levers_open_their_passages_with_amiga_files() {
+        let Some(mut g) = map_tests::game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let stairs_down = |g: &Game, slot: usize| -> usize {
+            let idx = place_index(g, slot);
+            let p = g.world.placements.list[idx];
+            let (w, h) = g.world.piece_size(idx);
+            (0..h as i64)
+                .flat_map(|y| (0..w as i64).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    Attr::from_value(g.world.attr_view(
+                        p.x as i64 + x,
+                        p.y as i64 + y,
+                        Some(Inside {
+                            placement: idx,
+                            layer: 2,
+                        }),
+                        false,
+                    )) == Attr::StairsDown
+                })
+                .count()
+        };
+        for (slot, layer, lx, ly) in [
+            (36usize, 2usize, 1847i64, 1395i64),
+            (18, 2, 1899, 1379),
+            (46, 1, 1863, 347),
+        ] {
+            let mut g2 = map_tests::game(Settings::default()).unwrap();
+            std::mem::swap(&mut g, &mut g2);
+            let idx = place_index(&g, slot);
+            if slot != 46 {
+                assert_eq!(stairs_down(&g, 18) + stairs_down(&g, 36), 0);
+            }
+            g.state.inside = Some(Inside {
+                placement: idx,
+                layer,
+            });
+            g.player.x = lx * 8 + 4;
+            g.player.y = (ly + 2) * 8 + 4;
+            for _ in 0..40 {
+                g.tick(Input { dx: 0, dy: -1 });
+            }
+            if slot == 46 {
+                let opened = (0..32).any(|y| {
+                    (0..48).any(|x| {
+                        let p = g.world.placements.list[idx];
+                        Attr::from_value(g.world.attr_view(
+                            p.x as i64 + x,
+                            p.y as i64 + y,
+                            Some(Inside {
+                                placement: idx,
+                                layer: 1,
+                            }),
+                            false,
+                        )) == Attr::StairsDown
+                    })
+                });
+                assert!(opened, "temple lever opens its passage");
+            } else {
+                assert!(stairs_down(&g, 36) > 0, "slot {slot} lever: inn side opens");
+                assert!(
+                    stairs_down(&g, 18) > 0,
+                    "slot {slot} lever: castle side opens"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saved_clock_round_trips_with_amiga_files() {
+        let Some(mut g) = map_tests::game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        g.plot_sync_in();
+        g.combat.clock = ((13 + 16 - combat::START_HOUR) % 16) * combat::HOUR_TICKS + 321;
+        let text = g.snapshot().to_text();
+        assert!(text.contains("clock = "));
+        let saved = save::SaveGame::from_text(&text).unwrap();
+        g.combat.clock = 0;
+        g.restore(&saved);
+        assert_eq!(g.combat.hour(), 13);
+        assert_eq!(g.combat.clock % combat::HOUR_TICKS, 321);
+        // Older saves: the hour is only in the story memory, at the
+        // WHDLoad or the ADF address.
+        for off in ["112e2", "11244"] {
+            let old: String = text
+                .lines()
+                .filter(|l| !l.starts_with("clock = "))
+                .map(|l| {
+                    if let Some(v) = l.strip_prefix("story = ") {
+                        let runs: Vec<&str> = v
+                            .split(',')
+                            .filter(|r| !r.starts_with("112e2:") && !r.starts_with("11244:"))
+                            .collect();
+                        format!("story = {},{off}:0d\n", runs.join(","))
+                    } else {
+                        format!("{l}\n")
+                    }
+                })
+                .collect();
+            let saved = save::SaveGame::from_text(&old).unwrap();
+            assert_eq!(saved.clock, None);
+            g.combat.clock = 0;
+            g.restore(&saved);
+            assert_eq!(g.combat.hour(), 13, "old save with hour at {off}");
+        }
+    }
+
+    #[test]
+    fn status_bar_place_names_fit_at_320_with_amiga_files() {
+        let Some(mut g) = map_tests::game(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Room left of "Midday"/"Morning" and "HP 99 G 78" at 320 px.
+        let status_len = "HP 99 G 78".len();
+        let sx = 320usize.saturating_sub(status_len * 8 + 14);
+        let tx0 = sx.saturating_sub("Morning".len() * 6 + 10);
+        let room = tx0.saturating_sub(6) / 6;
+        let check = |g: &Game, want: &str| {
+            let name = g.status_place();
+            assert_eq!(name, want);
+            assert!(name.chars().count() <= room, "{name} fits in {room}");
+            assert!(!name.contains("building") && !name.contains("outdoors"));
+        };
+        g.state.inside = None;
+        g.state.dungeon = None;
+        for (slot, want) in [(0usize, "Eralan"), (18, "Ganestor"), (28, "Last Hope Inn")] {
+            let idx = place_index(&g, slot);
+            let p = g.world.placements.list[idx];
+            g.player.x = (p.x as i64 + 2) * 8 + 4;
+            g.player.y = (p.y as i64 - 3) * 8 + 4;
+            check(&g, want);
+        }
+        for (slot, want) in [
+            (0usize, "Eralan Inn"),
+            (1, "Eralan Castle"),
+            (18, "Ganestor Castle"),
+            (28, "Last Hope Inn"),
+            (36, "Ganestor Inn"),
+            (46, "Temple of Angor"),
+            (14, "Shadowpeak"),
+        ] {
+            let idx = place_index(&g, slot);
+            g.state.inside = Some(Inside {
+                placement: idx,
+                layer: 1,
+            });
+            check(&g, want);
+        }
+        g.state.inside = None;
+        g.state.dungeon = Some(2);
+        check(&g, "Dungeon");
+        assert_eq!(fit_words("Last Hope Inn", 13), "Last Hope Inn");
+        assert_eq!(fit_words("Last Hope Inn", 12), "Last Hope");
+        assert_eq!(fit_words("Last Hope Inn", 8), "Last");
+        assert_eq!(fit_words("Ganestor", 8), "Ganestor");
     }
 }

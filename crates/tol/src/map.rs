@@ -1633,9 +1633,11 @@ impl Game {
 
     /// The way out of the building toward the objective: a door or exit
     /// on the ground floor, otherwise stairs toward the ground floor.
-    fn building_exit_tile(&self, ins: Inside) -> Option<(i64, i64)> {
+    pub(crate) fn building_exit_tile(&self, ins: Inside) -> Option<(i64, i64)> {
         use tol_amiga::maps::Attr;
-        let ground = self.world.layers(ins.placement).saturating_sub(1);
+        let p = &self.world.placements.list[ins.placement];
+        let ground = (self.world.placements.entry_layer[p.piece] as usize)
+            .min(self.world.layers(ins.placement).saturating_sub(1));
         let want: &[Attr] = if ins.layer == ground {
             &[Attr::Door, Attr::Exit]
         } else if ins.layer < ground {
@@ -1643,7 +1645,15 @@ impl Game {
         } else {
             &[Attr::StairsUp]
         };
-        let tiles = self.floor_tiles_with(ins, want);
+        let mut tiles = self.floor_tiles_with(ins, want);
+        if tiles.is_empty() {
+            // Some floors have no stairs of that kind: the upstairs of
+            // the Ganestor inn (layer 0) is left through its doors.
+            tiles = self.floor_tiles_with(
+                ins,
+                &[Attr::Door, Attr::Exit, Attr::StairsUp, Attr::StairsDown],
+            );
+        }
         let here = self.player.tile();
         tiles
             .into_iter()
