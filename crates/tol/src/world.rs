@@ -190,6 +190,8 @@ pub struct Overworld {
     pub overview: std::cell::OnceCell<crate::map::Overview>,
     /// The intro pictures (`AMERICAN.GRA`), as RGB.
     pub intro: Vec<Frame>,
+    /// The Amiga screen frame (`TOL.PIC`), 320x200 RGB, if the file is there.
+    pub screen_frame: Option<Frame>,
     /// The Amiga songs (`M_TUNE1-3`); empty if they could not be read.
     pub tunes: crate::audio::Tunes,
     /// The 8x8 item icons (`None` = transparent).
@@ -289,6 +291,20 @@ impl Overworld {
                 o
             })
             .collect();
+        let screen_frame = amiga
+            .read("TOL.PIC")
+            .ok()
+            .and_then(|raw| decompress(raw).ok())
+            .and_then(|d| tol_amiga::graphics::decode_picture(&d, 0).ok())
+            .filter(|p| (p.image.w, p.image.h) == (320, 200))
+            .map(|p| {
+                let pal = game_palette();
+                let mut f = Frame::new(p.image.w, p.image.h);
+                for (i, &c) in p.image.px.iter().enumerate() {
+                    f.px[i * 3..i * 3 + 3].copy_from_slice(&pal[c as usize & 15]);
+                }
+                f
+            });
         let endings = crate::ending::load_pictures(amiga);
         let intro = crate::ending::load_pictures_from(amiga, "AMERICAN.GRA");
         let tunes = crate::audio::Tunes::load(amiga).unwrap_or_else(|e| {
@@ -333,6 +349,7 @@ impl Overworld {
             .collect();
         Ok(Overworld {
             overview: std::cell::OnceCell::new(),
+            screen_frame,
             intro,
             tunes,
             anim_first,

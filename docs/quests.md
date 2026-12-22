@@ -110,9 +110,11 @@ Action 7 in the Amiga code looks the key up in the wrong array: it
 only adds the White Key to the pack list. The remake gives you the
 first White Key item for it, and ignores the stray write.
 
-## Not done yet
+## Status
 
-* Guards reacting to crimes against placed people (`$427E`, `$53BA`).
+Everything listed above is in. Guards reacting to crimes against placed
+people (`$427E`, `$53BA`) and the temple skeletons' respawn (`$12EC`)
+are in too (see [npcs.md](npcs.md#attacking-people)).
 
 Keyword forgetting, hunger, the schedules, rumours, the inn's bed and
 the exit rule are in (see [npcs.md](npcs.md) and [items.md](items.md)).

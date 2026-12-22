@@ -157,6 +157,9 @@ pub struct Settings {
     // [video]
     pub view: View,
     pub anti_aliasing: AntiAliasing,
+    /// The authentic Amiga screen frame (`TOL.PIC`) around the Classic
+    /// view's small window, from the player's own files.
+    pub amiga_frame: bool,
     pub fullscreen: bool,
     pub scale: u32,
     // [audio]: music = the Amiga tunes (M_TUNE1-3: title, intro, ending;
@@ -243,6 +246,7 @@ impl Default for Settings {
             idle_animations: true,
             view: View::Full,
             anti_aliasing: AntiAliasing::Off,
+            amiga_frame: false,
             fullscreen: false,
             scale: 3,
             music: true,
@@ -294,6 +298,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "game", key: "safe_towns", label: "Safe towns", options: ON_OFF, help: "no monsters appear inside towns; off: they can, mostly at night (Amiga)" },
     Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames; off: one frame, as on the Amiga" },
     Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "2x", "wide2x", "classic"], help: "full 320x200, wide 16:9, 2x expanded (640x400 / 768x432), or Amiga window" },
+    Entry { section: "video", key: "amiga_frame", label: "Amiga frame", options: ON_OFF, help: "Classic view: the original TOL.PIC screen frame, parchment and candle place (from your Amiga files)" },
     Entry { section: "video", key: "anti_aliasing", label: "Anti-aliasing", options: &["off", "sharp", "smooth"], help: "off: crisp nearest pixels; sharp: sharp-bilinear; smooth: bilinear" },
     Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
     Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
@@ -364,6 +369,7 @@ impl Settings {
             safe_towns: false,
             idle_animations: false,
             view: View::Classic,
+            amiga_frame: true,
             map: false,
             ..Settings::default()
         }
@@ -433,6 +439,7 @@ impl Settings {
             "walk_ramp" => on_off(self.walk_ramp),
             "safe_towns" => on_off(self.safe_towns),
             "idle_animations" => on_off(self.idle_animations),
+            "amiga_frame" => on_off(self.amiga_frame),
             "view" => match self.view {
                 View::Full => "full",
                 View::Wide => "wide",
@@ -521,6 +528,7 @@ impl Settings {
             "walk_ramp" => self.walk_ramp = parse_bool(v)?,
             "safe_towns" => self.safe_towns = parse_bool(v)?,
             "idle_animations" => self.idle_animations = parse_bool(v)?,
+            "amiga_frame" => self.amiga_frame = parse_bool(v)?,
             "view" => {
                 self.view = match v.to_ascii_lowercase().as_str() {
                     "full" => View::Full,

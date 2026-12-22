@@ -345,6 +345,8 @@ impl Story {
             "49 f9 ?? ?? ?? ?? 4b f9 ?? ?? ?? ?? 0c 34 00 01 00 00 67",
             "hostile",
         )?;
+        // `$902C`: the kind a struck person turns into when it fights.
+        let fight_kind = r("2f 07 7e 00 1e 34 00 00 1e 3b", "fighting kind")?;
         let night = r(
             "48 e7 f8 c0 30 3c ?? ?? 72 7f 74 ff 76 ff 08 39 00 04",
             "spy schedule",
@@ -388,6 +390,7 @@ impl Story {
                 score,
                 hostile,
                 kill,
+                fight_kind,
             ],
             kill,
         })

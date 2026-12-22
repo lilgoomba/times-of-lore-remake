@@ -256,8 +256,17 @@ this drain (see [dungeons.md](dungeons.md#traps)).
 - **Placed people:**
   - with `protect_townspeople` (QoL item 8) they are never struck: the
     swing is held back **[tol]**;
-  - Classic: a swing at one strikes them down. The Amiga's guards
-    reacting to the crime (`$427E`, `$53BA`) are not built yet.
+  - Classic: a swing at one strikes them down. A strike on a placed
+    person (`$427E`) is a crime: the crime square is noted, the people
+    in the view column turn angry, and the struck person turns hostile
+    (`$8FB8`) and fights back. The prison guards (slots `$21`, `$23`,
+    `$26`) arrest a criminal (`$53BA`) and throw them into the dungeon
+    with 15 health. A person made hostile goes back to its saved place,
+    state and kind once it is off screen (`$348E`).
+  - The temple skeletons (slots 61-63) come back while the player is in
+    the Temple of Angor (`$12EC`): a dead skeleton whose respawn count
+    is 0 may be placed on a free spot of the view, and the respawn timer
+    (`$1AB6`) brings it back with 4 hit points a few passes later.
 - **Daytime townsfolk spawned as monsters:** these follow
   [combat.md](combat.md).
 

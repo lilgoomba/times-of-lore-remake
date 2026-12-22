@@ -218,6 +218,181 @@ fn score_digits(s: u32) -> [u8; 6] {
     d
 }
 
+/// The temple's building slot (`$12EC`: `$11264` = `$2E`).
+const TEMPLE: i16 = 0x2E;
+/// The temple skeletons, object slots `$3D`..`$3F`.
+const SKELETONS: std::ops::Range<usize> = 0x3D..0x40;
+/// Saved copies of people made hostile by `$8FB8`.
+const SAVED_X: u32 = 0x1220C;
+const SAVED_Y: u32 = 0x1229C;
+const SAVED_STATE: u32 = 0x1232C;
+const SAVED_KIND: u32 = 0x12374;
+const SAVED_FACING: u32 = 0x123BC;
+const HOSTILE_FLAG: u32 = 0x121BC;
+
+impl Game {
+    /// People made hostile by a crime go back to where they were, and to
+    /// their old state and kind, once they are off screen (`$33C0` ->
+    /// `$348E`, flag `$121BC`).
+    fn restore_offscreen_fighters(&mut self) {
+        if self.plot.is_none() {
+            return;
+        }
+        let (b, f) = self.view_key();
+        let (px, py) = self.player.tile();
+        let plot = self.plot.as_mut().unwrap();
+        for p in self.people.list.iter_mut() {
+            let s = p.slot;
+            if plot.m.slot8(HOSTILE_FLAG, s) == 0 {
+                continue;
+            }
+            let (cx, cy) = p.centre();
+            let seen = p.here(b, f) && (cx - px).abs() <= SCREEN.0 && (cy - py).abs() <= SCREEN.1;
+            if seen && !p.gone {
+                continue;
+            }
+            plot.m.set_slot8(HOSTILE_FLAG, s, 0);
+            let (x, y) = (
+                plot.m.slot16(SAVED_X, s) as i16 as i64,
+                plot.m.slot16(SAVED_Y, s) as i16 as i64,
+            );
+            p.x = x;
+            p.y = y;
+            p.home = (x, y);
+            p.state = plot.m.slot8(SAVED_STATE, s) as i16;
+            p.kind = plot.m.slot8(SAVED_KIND, s);
+            p.dir = plot.m.slot8(SAVED_FACING, s) & 3;
+            plot.m.set_slot16(adf::X, s, x as u16);
+            plot.m.set_slot16(adf::Y, s, y as u16);
+            plot.m.set_slot8(adf::STATE, s, p.state as u8);
+            plot.m.set_slot8(adf::KIND, s, p.kind);
+        }
+    }
+
+    /// Dead people with a respawn count (`$1AB6`, every 4th pass): a
+    /// negative count (`$82`..) counts up and at `$85` the person is back
+    /// with 4 hit points; a positive one (4 after a death, `$4360`)
+    /// counts down to 0, after which the temple skeletons may return.
+    fn skeleton_respawn_timer(&mut self) {
+        let update = self.play_ticks / crate::game::UPDATE_TICKS;
+        if update % 4 != 0 {
+            return;
+        }
+        let Some(plot) = self.plot.as_mut() else {
+            return;
+        };
+        for s in 0..tol_amiga::objects::OBJECT_SLOTS {
+            if plot.m.slot8(adf::ALIVE, s) != 0 {
+                continue;
+            }
+            let r = plot.m.slot8(adf::RESPAWN, s);
+            if r == 0 {
+                continue;
+            }
+            if r & 0x80 != 0 {
+                let r = r.wrapping_add(1);
+                if r == 0x85 {
+                    plot.m.set_slot8(adf::ALIVE, s, 4);
+                    plot.m.set_slot8(adf::RESPAWN, s, 0);
+                } else {
+                    plot.m.set_slot8(adf::RESPAWN, s, r);
+                }
+            } else {
+                plot.m.set_slot8(adf::RESPAWN, s, r - 1);
+            }
+        }
+        for p in self.people.list.iter_mut() {
+            p.gone = plot.m.slot8(adf::ALIVE, p.slot) == 0;
+        }
+    }
+
+    /// The temple skeletons (`$12EC`, every pass while the player is in
+    /// building `$2E`): each dead skeleton (slots `$3D`..`$3F`) whose
+    /// respawn count is 0 may be placed on a random spot of the view
+    /// (x view + 0..20, y view + 0..14) on the player's floor, if
+    /// `(rand >> 6) & $7F >= $32`, the spot is inside the temple and
+    /// nobody stands within 3 tiles. It comes back a few passes later
+    /// (respawn count `$82`).
+    fn temple_skeletons(&mut self) {
+        let (b, f) = self.view_key();
+        if b != TEMPLE || self.plot.is_none() {
+            return;
+        }
+        let (px, py) = self.player.tile();
+        let (vx, vy) = (px - 11, py - 6);
+        for s in SKELETONS {
+            let plot = self.plot.as_ref().unwrap();
+            if plot.m.slot8(adf::ALIVE, s) != 0 || plot.m.slot8(adf::RESPAWN, s) != 0 {
+                continue;
+            }
+            let r = self.combat.rng.next();
+            if (r >> 6) & 0x7F < 0x32 {
+                continue;
+            }
+            let mut x = 0;
+            for _ in 0..64 {
+                x = (self.combat.rng.next() >> 3) & 0x1F;
+                if x <= 0x14 {
+                    break;
+                }
+            }
+            let mut y = 0;
+            for _ in 0..64 {
+                y = (self.combat.rng.next() >> 2) & 0x1F;
+                if y <= 0x0E {
+                    break;
+                }
+            }
+            let (x, y) = (vx + x as i64, vy + y as i64);
+            // The body's centre is one tile right and down.
+            let (cx, cy) = (x + 1, y + 1);
+            let inside_temple = self
+                .world
+                .placement_at(cx, cy)
+                .is_some_and(|i| self.world.placements.list[i].slot == TEMPLE as usize);
+            if !inside_temple || self.state.inside.is_none() {
+                continue;
+            }
+            let ins = self.state.inside;
+            let open = (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    tol_amiga::maps::Attr::from_value(self.world.attr(cx + dx, cy + dy, ins))
+                        == tol_amiga::maps::Attr::Open
+                })
+            });
+            if !open {
+                continue;
+            }
+            if (px - cx).abs() <= 3 && (py - cy).abs() <= 3 {
+                continue;
+            }
+            let busy = self.people.list.iter().any(|p| {
+                let (ox, oy) = p.centre();
+                !p.gone && p.here(b, f) && (ox - cx).abs() <= 3 && (oy - cy).abs() <= 3
+            });
+            if busy {
+                continue;
+            }
+            let plot = self.plot.as_mut().unwrap();
+            plot.m.set_slot16(adf::X, s, x as u16);
+            plot.m.set_slot16(adf::Y, s, y as u16);
+            plot.m.set_slot8(adf::FLOOR, s, f as u8);
+            plot.m.set_slot8(adf::RESPAWN, s, 0x82);
+            plot.m.set_slot8(adf::STATE, s, 2);
+            if let Some(i) = self.people.by_slot(s) {
+                let p = &mut self.people.list[i];
+                p.x = x;
+                p.y = y;
+                p.home = (x, y);
+                p.layer = f;
+                p.building = b;
+                p.state = 2;
+            }
+            self.sound(0x19);
+        }
+    }
+}
+
 impl Game {
     /// Writes the live game into the story memory.
     pub(crate) fn plot_sync_in(&mut self) {
@@ -604,6 +779,11 @@ impl Game {
             return;
         }
         self.plot_hour();
+        if self.amiga_update() {
+            self.restore_offscreen_fighters();
+            self.skeleton_respawn_timer();
+            self.temple_skeletons();
+        }
         let (b, f) = self.view_key();
         let (px, py) = self.player.tile();
         let tick = self.play_ticks;

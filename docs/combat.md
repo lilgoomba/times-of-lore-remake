@@ -269,7 +269,7 @@ Regions 0, 5, 7 and the like are the towns, where daytime brings
 townsfolk.
 
 `$12EC` separately brings the three temple skeletons back (NPC
-objects 61–63). This needs the NPC objects in `tol`.
+objects 61–63). `tol` does this while the player is in the temple.
 
 ### Monster update `$478E` (every 4 ticks) [code]
 
@@ -358,7 +358,7 @@ level. Saves from before, with a `score` line, load as before.
   - Remastered: from the newest save.
 - **Guard capture:** being arrested (`$53BA`) prints "You are thrown
   into the dungeon to rot." and sets health to 15, which also kills
-  the player. Not in `tol` yet (no guards).
+  the player. `tol` does this for the prison guards.
 
 ## Day clock (for night) [code]
 

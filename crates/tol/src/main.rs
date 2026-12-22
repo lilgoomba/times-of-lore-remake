@@ -1503,7 +1503,22 @@ impl Game {
             return;
         }
         let (vw, vh) = self.settings.view.window();
-        if (vw, vh) == (f.w, f.h) || f.w < vw + 4 || f.h < vh + 4 {
+        let framed = self.amiga_frame_active(f);
+        if framed {
+            let pic = self.world.screen_frame.as_ref().unwrap();
+            f.px[..pic.px.len()].copy_from_slice(&pic.px);
+            let mut sub = Frame::new(vw, vh);
+            self.draw_world(&mut sub);
+            // Dialogue and menus stay inside the play window.
+            let rows = self.menu.top().map(|s| s.items.len());
+            self.draw_dialogue(&mut sub, rows);
+            self.menu.draw(&mut sub);
+            for y in 0..vh {
+                let s = y * vw * 3;
+                let d = ((Self::FRAME_VIEW.1 + y) * f.w + Self::FRAME_VIEW.0) * 3;
+                f.px[d..d + vw * 3].copy_from_slice(&sub.px[s..s + vw * 3]);
+            }
+        } else if (vw, vh) == (f.w, f.h) || f.w < vw + 4 || f.h < vh + 4 {
             self.draw_world(f);
         } else {
             let mut sub = Frame::new(vw, vh);
@@ -1523,7 +1538,22 @@ impl Game {
         }
         self.draw_hud(f);
         self.draw_compass(f);
-        self.menu.draw(f);
+        if !framed {
+            self.menu.draw(f);
+        }
+    }
+
+    /// Where the 176x96 Classic window sits inside `TOL.PIC`: the black
+    /// opening is x 71..=248, y 7..=104.
+    const FRAME_VIEW: (usize, usize) = (72, 8);
+
+    /// Whether the authentic Amiga frame is drawn: Classic view on a
+    /// 320x200 screen, the setting on, and `TOL.PIC` loaded.
+    fn amiga_frame_active(&self, f: &Frame) -> bool {
+        self.settings.amiga_frame
+            && self.settings.view == settings::View::Classic
+            && (f.w, f.h) == (320, 200)
+            && self.world.screen_frame.is_some()
     }
 
     fn draw_world(&mut self, f: &mut Frame) {
@@ -1634,6 +1664,10 @@ impl Game {
     }
 
     fn draw_hud(&mut self, f: &mut Frame) {
+        if self.amiga_frame_active(f) {
+            self.draw_frame_hud(f);
+            return;
+        }
         let p = self.player;
         f.fill_rect(0, 0, f.w, 9, [0, 0, 0]);
         let place = self.status_place();
@@ -1693,6 +1727,39 @@ impl Game {
             );
             for (k, l) in lines.iter().enumerate() {
                 f.text(2, top + 10 * k, l, [255, 230, 150]);
+            }
+        }
+    }
+
+    /// The Classic view inside the `TOL.PIC` frame: the health candle
+    /// stands on the frame's candle holder at the right (the Amiga draws
+    /// it at x 272, y 30, `$8B92`), and the status line and messages are
+    /// written on the parchment scroll in dark ink.
+    fn draw_frame_hud(&mut self, f: &mut Frame) {
+        const INK: [u8; 3] = [68, 40, 24];
+        draw_candle(f, 281, 27, self.combat.candle_burned(), self.play_ticks);
+        let place = self.status_place();
+        let (tod, _) = time_of_day_label(self.combat.hour());
+        // The parchment's clear inside is about x 56..=256 (33 glyphs of
+        // 6 px) and y 120..=162.
+        const ROOM: usize = 33;
+        let stats = format!("HP {} G {}", self.combat.health(), self.items.gold);
+        let mut status = format!("{place} {tod} {stats}");
+        if status.chars().count() > ROOM {
+            status = format!("{place} {stats}");
+        }
+        let status = fit_words(&status, ROOM);
+        let width = |s: &str| s.chars().count() * 6;
+        f.text(
+            156usize.saturating_sub(width(&status) / 2),
+            123,
+            &status,
+            INK,
+        );
+        if let Some((m, _)) = &self.state.message {
+            let lines = play::wrap(m, ROOM);
+            for (k, l) in lines.iter().take(3).enumerate() {
+                f.text(156usize.saturating_sub(width(l) / 2), 135 + 9 * k, l, INK);
             }
         }
     }
@@ -5778,6 +5845,15 @@ mod playtest_fixes_5_tests {
             for p in g.people.list.iter_mut() {
                 p.gone = true;
             }
+            // Keep them gone in the story memory too, or the respawn
+            // timer brings the living ones back; a respawn count keeps
+            // the temple skeletons from returning meanwhile.
+            if let Some(plot) = g.plot.as_mut() {
+                for s in 0..tol_amiga::objects::OBJECT_SLOTS {
+                    plot.m.set_slot8(tol_amiga::story::adf::ALIVE, s, 0);
+                    plot.m.set_slot8(tol_amiga::story::adf::RESPAWN, s, 0x7F);
+                }
+            }
             let start = g.player.tile();
             let mut far = 0;
             for (dx, dy) in [(1, 0), (0, 1), (0, -1), (-1, 0)] {
@@ -5993,5 +6069,190 @@ mod playtest_fixes_5_tests {
         assert_eq!(fit_words("Last Hope Inn", 12), "Last Hope");
         assert_eq!(fit_words("Last Hope Inn", 8), "Last");
         assert_eq!(fit_words("Ganestor", 8), "Ganestor");
+    }
+}
+
+#[cfg(test)]
+mod crime_frame_tests {
+    use super::*;
+
+    fn load(settings: Settings) -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        Some(g)
+    }
+
+    fn place(g: &mut Game, slot: usize, back: i64) {
+        let i = g.people.by_slot(slot).unwrap();
+        let p = g.people.list[i];
+        if p.building < 0 {
+            g.state.inside = None;
+        } else {
+            let pl = g
+                .world
+                .placements
+                .list
+                .iter()
+                .position(|q| q.slot == p.building as usize)
+                .unwrap();
+            g.state.inside = Some(Inside {
+                placement: pl,
+                layer: (p.layer ^ 3) as usize,
+            });
+        }
+        g.state.dungeon = None;
+        g.player.x = (p.x + 1) * 8 + 4;
+        g.player.y = (p.y + 1 + back) * 8 + 4;
+        g.player.facing = Facing::Up;
+    }
+
+    fn state(g: &Game, slot: usize) -> u8 {
+        g.plot
+            .as_ref()
+            .unwrap()
+            .m
+            .slot8(tol_amiga::story::adf::STATE, slot)
+    }
+
+    fn alive(g: &Game, slot: usize) -> u8 {
+        g.plot
+            .as_ref()
+            .unwrap()
+            .m
+            .slot8(tol_amiga::story::adf::ALIVE, slot)
+    }
+
+    #[test]
+    fn striking_a_townsperson_turns_them_hostile_with_amiga_files() {
+        for classic in [true, false] {
+            let settings = if classic {
+                Settings::classic()
+            } else {
+                Settings {
+                    protect_townspeople: false,
+                    ..Settings::default()
+                }
+            };
+            let Some(mut g) = load(settings) else {
+                eprintln!("TOL_AMIGA not set; skipped");
+                return;
+            };
+            place(&mut g, 9, 2);
+            g.attack();
+            assert_eq!(state(&g, 9), 1, "classic {classic}: the struck serf fights");
+            let hp0 = g.combat.health();
+            for _ in 0..200 {
+                g.tick(Input::default());
+            }
+            assert!(
+                g.combat.health() < hp0,
+                "classic {classic}: the serf strikes back"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_townsfolk_are_not_struck_with_amiga_files() {
+        let Some(mut g) = load(Settings::default()) else {
+            return;
+        };
+        place(&mut g, 9, 2);
+        g.attack();
+        assert_ne!(state(&g, 9), 1);
+    }
+
+    #[test]
+    fn prison_guard_captures_the_criminal_with_amiga_files() {
+        let Some(mut g) = load(Settings::classic()) else {
+            return;
+        };
+        place(&mut g, 33, 3);
+        g.attack();
+        let mut captured = false;
+        for _ in 0..300 {
+            g.tick(Input::default());
+            if g.state
+                .dialogue
+                .as_ref()
+                .is_some_and(|d| d.0.contains("overpowers"))
+            {
+                captured = true;
+                break;
+            }
+        }
+        assert!(captured, "the guard arrests the player");
+        assert_eq!(g.combat.health(), 15);
+    }
+
+    #[test]
+    fn temple_skeletons_come_back_with_amiga_files() {
+        let Some(mut g) = load(Settings::classic()) else {
+            return;
+        };
+        assert!((61..64).all(|s| alive(&g, s) == 0));
+        let pl = g
+            .world
+            .placements
+            .list
+            .iter()
+            .position(|q| q.slot == 46)
+            .unwrap();
+        g.state.inside = Some(Inside {
+            placement: pl,
+            layer: 1,
+        });
+        let p = &g.world.placements.list[pl];
+        g.player.x = (p.x as i64 + 6) * 8 + 4;
+        g.player.y = (p.y as i64 + 6) * 8 + 4;
+        for _ in 0..400 {
+            g.tick(Input::default());
+        }
+        for s in 61..64 {
+            assert_eq!(alive(&g, s), 4, "skeleton {s} is back");
+            let i = g.people.by_slot(s).unwrap();
+            assert!(!g.people.list[i].gone);
+            assert_eq!(g.people.list[i].building, 46);
+        }
+        // Outside the temple nothing comes back.
+        let Some(mut g) = load(Settings::classic()) else {
+            return;
+        };
+        for _ in 0..400 {
+            g.tick(Input::default());
+        }
+        assert!((61..64).all(|s| alive(&g, s) == 0));
+    }
+
+    #[test]
+    fn amiga_frame_setting_and_render() {
+        let mut s = Settings::classic();
+        assert!(s.amiga_frame, "Classic preset turns the frame on");
+        assert!(!Settings::default().amiga_frame);
+        s.set("amiga_frame", "off").unwrap();
+        assert!(!s.amiga_frame);
+        assert_eq!(s.get("amiga_frame").as_deref(), Some("off"));
+        let Some(mut g) = load(Settings::classic()) else {
+            return;
+        };
+        assert!(g.world.screen_frame.is_some(), "TOL.PIC loaded");
+        let mut f = Frame::new(320, 200);
+        g.draw(&mut f);
+        let pic = g.world.screen_frame.clone().unwrap();
+        // The bottom icon bar is the picture's.
+        for x in (0..320).step_by(7) {
+            let i = (195 * 320 + x) * 3;
+            assert_eq!(f.px[i..i + 3], pic.px[i..i + 3], "icon bar at {x}");
+        }
+        // The play window is drawn inside the opening.
+        g.settings.amiga_frame = false;
+        let mut off = Frame::new(320, 200);
+        g.draw(&mut off);
+        assert_ne!(off.px, f.px);
     }
 }

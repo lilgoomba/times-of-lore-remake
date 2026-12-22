@@ -91,18 +91,36 @@ Each step is checked against the Amiga original running in an emulator.
   (`$A8B6`); Examine with the game's item descriptions (`$B914`),
   people and surroundings; the inn's bed and the night's healing
   (`$AC6A`); the exact exit rule (`$111F6`)
+- [x] **Day and night**: outdoor day/night lighting by the Amiga day
+  clock, the time of day on the status bar, and "Wait until night" /
+  "Wait until day"
+- [x] **Main menu polish**: the Amiga opening art on the main menu, and
+  a footsteps sound toggle
+- [x] **Playtest audit fixes**: stair landings clear of walls in every
+  building, the 3-layer building exit compass, the Ganestor Castle
+  basement lever, the game clock kept across saves from either Amiga
+  version, and place names that fit the 320px status bar
+- [x] **People: guards and crimes** ([docs/npcs.md](docs/npcs.md#attacking-people)):
+  striking a placed person is a crime (`$427E`): the person turns
+  hostile and fights back, the prison guards arrest the criminal
+  (`$53BA`) and throw them into the dungeon, and people made hostile go
+  back to their place and mood once they are off screen (`$348E`); the
+  temple skeletons (slots 61-63) come back while the player is in the
+  Temple of Angor (`$12EC`, `$1AB6`)
+- [x] **Optional Amiga screen frame** (`TOL.PIC`, from the player's own
+  files): Classic view inside the original stone frame, with the health
+  candle on its holder, the status line and messages on the parchment,
+  and the icon bar; on by default in Classic, `amiga_frame = on | off`
+  in `[video]`, Settings and `--set`; falls back to the plain Classic
+  border if `TOL.PIC` is missing, and other views are unchanged
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
 - [ ] **1. Story, details**: check every side quest against the emulator
-- [ ] **2. People**: guards and crimes against placed people (`$427E`,
-  `$53BA`), the temple skeletons' respawn (`$12EC`)
 - [x] **3. Items, details**: sound effects, the Amiga samples (`g14a6`)
   played as `$10ECE` does ([docs/sound.md](docs/sound.md))
 - [ ] **4. Interiors**: doors outside placements (`$772C`)
-- [ ] **5. Screen layout**: the Amiga screen frame (`TOL.PIC`), status /
-  icon bar, message window
 - [x] **Controller support** ([docs/controller.md](docs/controller.md)):
   every screen with a controller alone, rebinding in the game, hotplug
   (last used pad drives, auto-pause when unplugged), the community
@@ -113,7 +131,7 @@ Each step is checked against the Amiga original running in an emulator.
   pan, the current quest's location and a one-line objective, inside
   views of buildings and dungeons, and an optional explored-only reveal
   saved with the game
-- [ ] **6. Remastered extras**: filters
+- [ ] **6. Remastered extras**: CRT / scanline filters
 
 ## Future ideas
 
@@ -126,3 +144,9 @@ Each step is checked against the Amiga original running in an emulator.
 - [x] **Improved health candle art**: 3D-shaded wax with melted drips and
   subsurface glow, antique brass saucer, animated layered flame with warm
   halo, and low-health / extinguished smoke states
+- [ ] **Nighttime torch and fireplace glow**: warm radial light pools
+  around torches, fireplaces and town lamps at dusk and night
+- [ ] **Quest journal and clue log**: a pause-menu journal that records
+  active objectives, NPC clues and unasked keywords
+- [ ] **GitHub release `v0.1.0-alpha.3`**: a tagged release with release
+  notes and the updated AppImage
