@@ -1737,7 +1737,7 @@ impl Game {
     /// written on the parchment scroll in dark ink.
     fn draw_frame_hud(&mut self, f: &mut Frame) {
         const INK: [u8; 3] = [68, 40, 24];
-        draw_candle(f, 281, 27, self.combat.candle_burned(), self.play_ticks);
+        draw_frame_candle(f, self.combat.candle_burned(), self.play_ticks);
         let place = self.status_place();
         let (tod, _) = time_of_day_label(self.combat.hour());
         // The parchment's clear inside is about x 56..=256 (33 glyphs of
@@ -1878,8 +1878,33 @@ fn attack_cell(f: Facing) -> (usize, bool) {
 /// staying clear of the quest compass at `w - 28` and below the 9 px
 /// status bar when `top >= 18`).
 fn draw_candle(f: &mut Frame, cx: usize, top: usize, burned: i32, tick: u64) {
+    draw_candle_with_holder(f, cx, top + 33, burned, tick, true);
+}
+
+/// The health candle in the `TOL.PIC` frame: the Amiga draws its candle
+/// (`$8B92`) in the 48-pixel-wide strip at x 272, y 30..=94, standing in
+/// the brass wall sconce whose bowl rim is the line y 94 (bowl x
+/// 273..=309, centre x 291). The candle's bottom stays on that rim at
+/// every health level, so the wax burns down towards the sconce; the
+/// picture's own brass bowl replaces the drawn saucer.
+fn draw_frame_candle(f: &mut Frame, burned: i32, tick: u64) {
+    const SCONCE_RIM_Y: usize = 94;
+    const SCONCE_CX: usize = 291;
+    draw_candle_with_holder(f, SCONCE_CX, SCONCE_RIM_Y, burned, tick, false);
+}
+
+/// Draws the candle with the row just below its wax at `base_y`,
+/// centred horizontally at `cx`; `holder` adds the brass collar and
+/// saucer under it.
+fn draw_candle_with_holder(
+    f: &mut Frame,
+    cx: usize,
+    base_y: usize,
+    burned: i32,
+    tick: u64,
+    holder: bool,
+) {
     let full = 33usize;
-    let base_y = top + full;
     if cx < 6 || cx + 6 >= f.w || base_y + 5 > f.h {
         return;
     }
@@ -1989,49 +2014,51 @@ fn draw_candle(f: &mut Frame, cx: usize, top: usize, burned: i32, tick: u64) {
     }
 
     // 4. Antique brass / bronze candle holder and saucer base.
-    // Collar catching melted wax at base_y
-    for dx in -4..=4i64 {
-        let c = match dx {
-            -4 => [118, 86, 40],
-            -3 | -2 => [206, 168, 86],
-            -1 | 0 => [168, 130, 60],
-            1 | 2 => [132, 98, 44],
-            _ => [96, 70, 32],
-        };
-        put_rel(f, dx, base_y as i64, c);
-    }
-    put_rel(f, -5, base_y as i64, outline);
-    put_rel(f, 5, base_y as i64, outline);
+    if holder {
+        // Collar catching melted wax at base_y
+        for dx in -4..=4i64 {
+            let c = match dx {
+                -4 => [118, 86, 40],
+                -3 | -2 => [206, 168, 86],
+                -1 | 0 => [168, 130, 60],
+                1 | 2 => [132, 98, 44],
+                _ => [96, 70, 32],
+            };
+            put_rel(f, dx, base_y as i64, c);
+        }
+        put_rel(f, -5, base_y as i64, outline);
+        put_rel(f, 5, base_y as i64, outline);
 
-    // Saucer rim (base_y + 1), body (base_y + 2), taper (base_y + 3), foot (base_y + 4)
-    for dx in -6..=6i64 {
-        let rim = match dx {
-            -6 => [146, 112, 54],
-            -5..=-2 => [232, 198, 112],
-            -1..=1 => [198, 160, 78],
-            2..=4 => [156, 118, 54],
-            _ => [116, 86, 40],
-        };
-        put_rel(f, dx, (base_y + 1) as i64, rim);
-        let body = match dx {
-            -6 => [92, 68, 32],
-            -5..=-2 => [208, 170, 88],
-            -1..=1 => [162, 124, 56],
-            2..=4 => [124, 92, 42],
-            _ => [84, 60, 28],
-        };
-        put_rel(f, dx, (base_y + 2) as i64, body);
-    }
-    for dx in -5..=5i64 {
-        let c = if dx <= -1 {
-            [118, 86, 40]
-        } else {
-            [82, 58, 28]
-        };
-        put_rel(f, dx, (base_y + 3) as i64, c);
-    }
-    for dx in -4..=4i64 {
-        put_rel(f, dx, (base_y + 4) as i64, [42, 30, 18]);
+        // Saucer rim (base_y + 1), body (base_y + 2), taper (base_y + 3), foot (base_y + 4)
+        for dx in -6..=6i64 {
+            let rim = match dx {
+                -6 => [146, 112, 54],
+                -5..=-2 => [232, 198, 112],
+                -1..=1 => [198, 160, 78],
+                2..=4 => [156, 118, 54],
+                _ => [116, 86, 40],
+            };
+            put_rel(f, dx, (base_y + 1) as i64, rim);
+            let body = match dx {
+                -6 => [92, 68, 32],
+                -5..=-2 => [208, 170, 88],
+                -1..=1 => [162, 124, 56],
+                2..=4 => [124, 92, 42],
+                _ => [84, 60, 28],
+            };
+            put_rel(f, dx, (base_y + 2) as i64, body);
+        }
+        for dx in -5..=5i64 {
+            let c = if dx <= -1 {
+                [118, 86, 40]
+            } else {
+                [82, 58, 28]
+            };
+            put_rel(f, dx, (base_y + 3) as i64, c);
+        }
+        for dx in -4..=4i64 {
+            put_rel(f, dx, (base_y + 4) as i64, [42, 30, 18]);
+        }
     }
 
     // 5. Wick, animated flame with warm halo, or dying smoke when burned out.
