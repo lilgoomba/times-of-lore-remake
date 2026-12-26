@@ -1754,6 +1754,120 @@ impl Game {
                 .is_some_and(|t| t.page == menu::Page::Command)
     }
 
+    /// Top-left of the play window inside the frame, for menus drawn
+    /// there: the `TOL.PIC` opening in the Amiga frame, else the whole
+    /// frame (menus outside the frame are drawn on the full picture).
+    fn menu_origin(&self) -> (i64, i64) {
+        let (fw, fh) = self.frame_size();
+        let framed = self.settings.amiga_frame
+            && self.settings.view == settings::View::Classic
+            && (fw, fh) == (320, 200)
+            && self.world.screen_frame.is_some();
+        if framed && !self.title && self.intro.is_none() {
+            (Self::FRAME_VIEW.0 as i64, Self::FRAME_VIEW.1 as i64)
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// Mouse moved to logical frame point (`x`, `y`): hover selects.
+    pub(crate) fn mouse_hover(&mut self, x: i64, y: i64) {
+        if self.map.is_some() || self.rebinding.is_some() {
+            return;
+        }
+        if self.icon_bar_command_open() {
+            if let Some(i) = mouse::icon_bar_at(x, y, &Self::FRAME_ICONS) {
+                if let Some(t) = self.menu.stack.last_mut() {
+                    if t.items.get(i).is_some_and(|it| it.enabled) {
+                        t.sel = i;
+                    }
+                }
+            }
+            return;
+        }
+        if !self.menu.is_open() {
+            return;
+        }
+        let (ox, oy) = self.menu_origin();
+        if let Some(i) = self.menu.row_at(x - ox, y - oy) {
+            if let Some(t) = self.menu.stack.last_mut() {
+                if t.items[i].enabled {
+                    t.sel = i;
+                }
+            }
+        }
+    }
+
+    /// Left click at logical frame point (`x`, `y`).
+    pub(crate) fn mouse_click(&mut self, x: i64, y: i64) {
+        if self.rebinding.is_some() {
+            return;
+        }
+        if self.map.is_some() {
+            self.map_click(x, y);
+            return;
+        }
+        if self.ending.is_some() {
+            self.ending_next();
+            return;
+        }
+        if self.icon_bar_command_open() {
+            if let Some(i) = mouse::icon_bar_at(x, y, &Self::FRAME_ICONS) {
+                self.mouse_hover(x, y);
+                if self.menu.top().is_some_and(|t| t.sel == i) {
+                    self.menu_nav(Nav::Confirm);
+                }
+            } else {
+                self.menu_nav(Nav::Back);
+            }
+            return;
+        }
+        if self.intro.is_some() {
+            self.menu_nav(Nav::Confirm);
+            return;
+        }
+        if !self.menu.is_open() {
+            return;
+        }
+        let (ox, oy) = self.menu_origin();
+        let (mx, my) = (x - ox, y - oy);
+        if let Some(i) = self.menu.row_at(mx, my) {
+            let enabled = self.menu.top().is_some_and(|t| t.items[i].enabled);
+            if enabled {
+                if let Some(t) = self.menu.stack.last_mut() {
+                    t.sel = i;
+                }
+                self.menu_nav(Nav::Confirm);
+            }
+        } else if !self.menu.in_box(mx, my) {
+            self.menu_nav(Nav::Back);
+        }
+    }
+
+    /// Right click: back out of menus, close the map.
+    pub(crate) fn mouse_right(&mut self) {
+        if self.rebinding.is_some() {
+            return;
+        }
+        if self.map.is_some() {
+            self.map = None;
+            return;
+        }
+        if self.intro.is_some() || self.menu.is_open() {
+            self.menu_nav(Nav::Back);
+        }
+    }
+
+    /// Mouse wheel: scroll menus and the conversation log.
+    pub(crate) fn mouse_wheel(&mut self, up: bool) {
+        if self.map.is_some() || self.rebinding.is_some() {
+            return;
+        }
+        if self.intro.is_some() || self.menu.is_open() {
+            self.menu_nav(if up { Nav::Up } else { Nav::Down });
+        }
+    }
+
     /// The eight icons along the bottom of `TOL.PIC`, left to right:
     /// Talk (mouth), Examine (eye), Inventory (bag), Take (hand up),
     /// Drop (hand down), Give (outstretched hand), Use (hand holding an
@@ -3263,6 +3377,52 @@ fn run_window(
                                 g.device = pad::Device::Pad(pad::Family::from_name(&name));
                             }
                         }
+                    }
+                }
+                Event::MouseMotion { .. }
+                | Event::MouseButtonDown { .. }
+                | Event::MouseWheel { .. } => {
+                    let Some(g) = &mut game else {
+                        continue;
+                    };
+                    let (ww, wh) = canvas.output_size().unwrap_or((1, 1));
+                    let (fw, fh) = g.frame_size();
+                    let integer = g.settings.anti_aliasing == settings::AntiAliasing::Off;
+                    let at = |x: i32, y: i32| {
+                        mouse::window_to_logical(x, y, ww, wh, fw as u32, fh as u32, integer)
+                    };
+                    match ev {
+                        Event::MouseMotion { x, y, .. } => {
+                            if let Some((lx, ly)) = at(x, y) {
+                                g.mouse_hover(lx, ly);
+                            }
+                        }
+                        Event::MouseButtonDown {
+                            x, y, mouse_btn, ..
+                        } => {
+                            use sdl2::mouse::MouseButton;
+                            let p = at(x, y);
+                            match mouse_btn {
+                                MouseButton::Left => {
+                                    if let Some((lx, ly)) = p {
+                                        g.mouse_click(lx, ly);
+                                    }
+                                }
+                                MouseButton::Right => g.mouse_right(),
+                                _ => {}
+                            }
+                        }
+                        Event::MouseWheel { y, direction, .. } => {
+                            let up = if direction == sdl2::mouse::MouseWheelDirection::Flipped {
+                                y < 0
+                            } else {
+                                y > 0
+                            };
+                            if y != 0 {
+                                g.mouse_wheel(up);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -7230,5 +7390,159 @@ mod npc_save_tests {
         assert!(old.people.is_empty() && old.people_hour.is_none());
         g.restore(&old);
         assert_eq!(g.people.list.len(), before.len());
+    }
+}
+
+/// Mouse support: window pixels to the logical frame, and hit tests for
+/// the Classic icon bar.
+mod mouse {
+    use crate::game::{aspect_fit, integer_scale};
+
+    /// Where the logical frame `fw` x `fh` is shown in a `ww` x `wh`
+    /// window: top-left and size, as the presenter places it (integer
+    /// scale without anti-aliasing, aspect fit otherwise).
+    pub fn present_rect(ww: u32, wh: u32, fw: u32, fh: u32, integer: bool) -> (i32, i32, u32, u32) {
+        let (dw, dh) = if integer {
+            let s = integer_scale(ww, wh, fw, fh);
+            (fw * s, fh * s)
+        } else {
+            aspect_fit(ww, wh, fw, fh)
+        };
+        (
+            (ww as i32 - dw as i32) / 2,
+            (wh as i32 - dh as i32) / 2,
+            dw,
+            dh,
+        )
+    }
+
+    /// Window pixel to logical frame pixel; `None` in the letterbox.
+    pub fn window_to_logical(
+        mx: i32,
+        my: i32,
+        ww: u32,
+        wh: u32,
+        fw: u32,
+        fh: u32,
+        integer: bool,
+    ) -> Option<(i64, i64)> {
+        let (x0, y0, dw, dh) = present_rect(ww, wh, fw, fh, integer);
+        if dw == 0 || dh == 0 || mx < x0 || my < y0 {
+            return None;
+        }
+        let (dx, dy) = ((mx - x0) as u64, (my - y0) as u64);
+        if dx >= dw as u64 || dy >= dh as u64 {
+            return None;
+        }
+        Some((
+            (dx * fw as u64 / dw as u64) as i64,
+            (dy * fh as u64 / dh as u64) as i64,
+        ))
+    }
+
+    /// The icon bar icon (0-7) under a point of the 320x200 Classic
+    /// frame. The eight icons sit along the bottom; each owns the span
+    /// halfway to its neighbours, from y 168 down.
+    pub fn icon_bar_at(x: i64, y: i64, icons: &[(usize, usize, usize, usize); 8]) -> Option<usize> {
+        if y < 168 {
+            return None;
+        }
+        let centre = |i: usize| (icons[i].0 + icons[i].2) as i64 / 2;
+        for i in 0..8 {
+            let left = if i == 0 {
+                icons[0].0 as i64 - 12
+            } else {
+                (centre(i - 1) + centre(i)) / 2
+            };
+            let right = if i == 7 {
+                icons[7].2 as i64 + 12
+            } else {
+                (centre(i) + centre(i + 1)) / 2
+            };
+            if x >= left && x < right {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::*;
+
+    #[test]
+    fn window_pixels_map_to_the_logical_frame() {
+        // 320x200 at 3x in a 960x600 window: no border.
+        assert_eq!(
+            mouse::window_to_logical(0, 0, 960, 600, 320, 200, true),
+            Some((0, 0))
+        );
+        assert_eq!(
+            mouse::window_to_logical(959, 599, 960, 600, 320, 200, true),
+            Some((319, 199))
+        );
+        assert_eq!(
+            mouse::window_to_logical(301, 560, 960, 600, 320, 200, true),
+            Some((100, 186))
+        );
+        // Letterboxed: 1000x600 window, integer 3x -> 960x600, 20 px bars.
+        assert_eq!(
+            mouse::window_to_logical(10, 300, 1000, 600, 320, 200, true),
+            None
+        );
+        assert_eq!(
+            mouse::window_to_logical(20, 0, 1000, 600, 320, 200, true),
+            Some((0, 0))
+        );
+        // Aspect fit fills the window.
+        assert_eq!(
+            mouse::window_to_logical(500, 300, 1000, 600, 320, 200, false),
+            Some((160, 100))
+        );
+        // Pillarboxed aspect fit: 1000x500 -> 800x500, 100 px bars.
+        assert_eq!(
+            mouse::window_to_logical(50, 250, 1000, 500, 320, 200, false),
+            None
+        );
+        assert_eq!(
+            mouse::window_to_logical(100, 0, 1000, 500, 320, 200, false),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn icon_bar_hit_testing() {
+        let icons = Game::FRAME_ICONS;
+        for (i, &(x0, y0, x1, _)) in icons.iter().enumerate() {
+            let cx = ((x0 + x1) / 2) as i64;
+            assert_eq!(mouse::icon_bar_at(cx, (y0 + 4) as i64, &icons), Some(i));
+        }
+        assert_eq!(mouse::icon_bar_at(150, 100, &icons), None, "above the bar");
+        assert_eq!(mouse::icon_bar_at(2, 185, &icons), None, "left of the bar");
+        assert_eq!(
+            mouse::icon_bar_at(318, 185, &icons),
+            None,
+            "right of the bar"
+        );
+    }
+
+    #[test]
+    fn menu_row_hit_testing() {
+        let mut m = Menu::default();
+        let items = (0..4)
+            .map(|i| menu::Item::new(format!("Item {i}"), menu::Action::Close))
+            .collect();
+        m.push(Page::Pause, "Paused", items);
+        let mut f = Frame::new(320, 200);
+        m.draw(&mut f);
+        let l = m.layout.expect("layout recorded");
+        for r in 0..4 {
+            let y = (l.y + 18 + r * 10) as i64;
+            assert_eq!(m.row_at((l.x + 10) as i64, y), Some(r));
+        }
+        assert_eq!(m.row_at((l.x + 10) as i64, (l.y + 5) as i64), None, "title");
+        assert!(!m.in_box(0, 0));
+        assert!(m.in_box((l.x + 1) as i64, (l.y + 1) as i64));
     }
 }

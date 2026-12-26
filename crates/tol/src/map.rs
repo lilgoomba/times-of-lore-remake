@@ -893,6 +893,109 @@ impl Game {
         true
     }
 
+    /// Left click on the map at logical frame point (`x`, `y`): on a
+    /// town's marker, fast travel there (when fast travel is allowed);
+    /// anywhere else, close the map.
+    pub(crate) fn map_click(&mut self, x: i64, y: i64) {
+        let Some(m) = self.map else { return };
+        let (fw, fh) = self.settings.view.frame_size();
+        let f = Frame::new(fw, fh);
+        let (ax, ay, aw, ah) = map_area(&f);
+        let interior = self.inside_building().is_some_and(|_| m.interior)
+            || self.state.dungeon.is_some_and(|_| m.interior);
+        if !interior {
+            let art = if self.use_original_map() {
+                self.map_art.clone()
+            } else {
+                None
+            };
+            let warp = art.as_ref().and_then(|a| {
+                crate::mapart::Warp::new(a.kind.landmarks(), a.picture.w, a.picture.h)
+            });
+            let scale = if self.state.inside.is_some() || self.state.dungeon.is_some() {
+                ZOOMS[m.zoom.max(1)]
+            } else {
+                ZOOMS[m.zoom]
+            };
+            let whole = m.zoom == 0 && self.state.inside.is_none() && self.state.dungeon.is_none();
+            let scale = if whole {
+                ((2048 - LAND_X0) as f64 / aw as f64).max(LAND_H as f64 / ah as f64)
+            } else {
+                scale as f64
+            };
+            let centre = if whole {
+                ((2048 + LAND_X0) as f64 / 2.0, LAND_H as f64 / 2.0)
+            } else {
+                (m.centre.0 as f64, m.centre.1 as f64)
+            };
+            let mut origin = (
+                centre.0 - aw as f64 * scale / 2.0,
+                centre.1 - ah as f64 * scale / 2.0,
+            );
+            if !whole {
+                origin.0 = origin.0.clamp(
+                    LAND_X0 as f64,
+                    (2048.0 - aw as f64 * scale).max(LAND_X0 as f64),
+                );
+                origin.1 = origin
+                    .1
+                    .clamp(0.0, (LAND_H as f64 - ah as f64 * scale).max(0.0));
+            }
+            let mut proj = Projection {
+                origin,
+                scale,
+                at: (ax, ay),
+                warp: None,
+            };
+            if let (Some(a), Some(w)) = (&art, &warp) {
+                let (pw, ph) = (a.picture.w as f64, a.picture.h as f64);
+                let fit = (pw / aw as f64).max(ph / ah as f64);
+                let level = if whole { 0 } else { m.zoom.max(1) };
+                let ipp = fit / ART_ZOOMS[level];
+                let centre = if whole {
+                    (pw / 2.0, ph / 2.0)
+                } else {
+                    w.map(m.centre.0 as f64, m.centre.1 as f64)
+                };
+                let place = |c: f64, size: f64, span: f64| {
+                    if size <= span * ipp {
+                        (size - span * ipp) / 2.0
+                    } else {
+                        (c - span / 2.0 * ipp).clamp(0.0, size - span * ipp)
+                    }
+                };
+                proj = Projection {
+                    origin: (
+                        place(centre.0, pw, aw as f64),
+                        place(centre.1, ph, ah as f64),
+                    ),
+                    scale: ipp,
+                    at: (ax, ay),
+                    warp: Some(w.clone()),
+                };
+            }
+            let mut best: Option<(i64, &'static str)> = None;
+            for t in crate::travel::TOWNS {
+                let Some((tx, ty)) = crate::travel::area_centre(&self.world, t) else {
+                    continue;
+                };
+                let (sx, sy) = proj.to_screen(tx, ty);
+                let d = (sx - x).abs().max((sy - y).abs());
+                if d <= 8 && best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, t.id));
+                }
+            }
+            if let Some((_, id)) = best {
+                if self.settings.fast_travel != crate::settings::FastTravel::Off {
+                    self.map = None;
+                    self.travel_to(id);
+                    return;
+                }
+            }
+        }
+        self.map = None;
+    }
+
     /// Zoom in (`dir` > 0) or out.
     pub(crate) fn map_zoom(&mut self, dir: i32) {
         if let Some(m) = &mut self.map {

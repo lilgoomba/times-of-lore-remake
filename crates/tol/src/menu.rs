@@ -189,6 +189,20 @@ pub struct Menu {
     /// The button prompts shown at the bottom of the box ("A select  B
     /// back"), for the keyboard or the pad in use.
     pub hint: Option<String>,
+    /// Where the top page was last drawn, for the mouse: the box
+    /// (x, y, w, h), the first visible item and the visible rows.
+    pub layout: Option<Layout>,
+}
+
+/// Where a menu page was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    pub top: usize,
+    pub rows: usize,
 }
 
 impl Menu {
@@ -262,6 +276,32 @@ impl Menu {
         }
     }
 
+    /// The item under (`x`, `y`) in the coordinates of the frame the
+    /// menu was drawn in, if it is on a visible row. `None` outside the
+    /// box.
+    pub fn row_at(&self, x: i64, y: i64) -> Option<usize> {
+        let l = self.layout?;
+        let s = self.stack.last()?;
+        if x < l.x as i64 || x >= (l.x + l.w) as i64 {
+            return None;
+        }
+        for r in 0..l.rows {
+            let ry = (l.y + 18 + r * 10) as i64;
+            if y >= ry - 2 && y < ry + 8 {
+                let item = l.top + r;
+                return (item < s.items.len()).then_some(item);
+            }
+        }
+        None
+    }
+
+    /// Whether (`x`, `y`) is inside the menu box last drawn.
+    pub fn in_box(&self, x: i64, y: i64) -> bool {
+        self.layout.is_some_and(|l| {
+            x >= l.x as i64 && y >= l.y as i64 && x < (l.x + l.w) as i64 && y < (l.y + l.h) as i64
+        })
+    }
+
     /// Draws the top page in a box in the middle of the frame.
     pub fn draw(&mut self, f: &mut Frame) {
         let Some(s) = self.stack.last_mut() else {
@@ -298,6 +338,14 @@ impl Menu {
             (None, Some(a)) => ((f.w - w) / 2, a.saturating_sub(h + 2).max(10)),
             (None, None) => ((f.w - w) / 2, (f.h.saturating_sub(h + 12)) / 2),
         };
+        self.layout = Some(Layout {
+            x: x0,
+            y: y0,
+            w,
+            h,
+            top: s.top,
+            rows,
+        });
         if place.is_none() && above.is_none() {
             dim(f);
         }
