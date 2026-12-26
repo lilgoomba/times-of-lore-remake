@@ -265,6 +265,23 @@ pub struct Missile {
     pub from_type: u8,
 }
 
+/// Item icon drawn for a monster missile (`$1948`-`$1992`). The
+/// missile is item slot 24 (`$11B88`), drawn with the other items.
+/// A type 18 thrower uses an arrow for the direction it flies: down
+/// `$23`, up `$29`, left `$25`, right `$2A`; every other thrower (type
+/// 20, townsfolk after a crime, NPC objects) throws the rock `$26`.
+pub fn missile_icon(from_type: u8, dir: Dir) -> usize {
+    if from_type != 18 {
+        return 0x26;
+    }
+    match dir {
+        Dir::Down => 0x23,
+        Dir::Up => 0x29,
+        Dir::Left => 0x25,
+        Dir::Right => 0x2A,
+    }
+}
+
 /// Longest missile flight in tiles (`$185C`).
 const MISSILE_STEPS: u8 = 12;
 
@@ -1376,5 +1393,20 @@ mod tests {
         assert_eq!(c.candle_burned(), 0);
         c.set_health(15);
         assert_eq!(c.candle_burned(), 53);
+    }
+
+    #[test]
+    fn missile_icons_follow_the_amiga_table() {
+        // `$1948`: type 18 throws arrows by direction.
+        assert_eq!(missile_icon(18, Dir::Down), 0x23);
+        assert_eq!(missile_icon(18, Dir::Up), 0x29);
+        assert_eq!(missile_icon(18, Dir::Left), 0x25);
+        assert_eq!(missile_icon(18, Dir::Right), 0x2A);
+        // `$198A`: everyone else throws the rock.
+        for ty in [9, 10, 11, 20] {
+            for d in [Dir::Down, Dir::Up, Dir::Left, Dir::Right] {
+                assert_eq!(missile_icon(ty, d), 0x26);
+            }
+        }
     }
 }

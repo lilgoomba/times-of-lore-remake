@@ -315,8 +315,9 @@ NPC objects (`$33F0`, types 9–11, 12.5 %) share it.
   - A wall stops it.
 - **Sprite:** it is drawn as an item. Type 18 throws items
   `0x23`/`0x29`/`0x25`/`0x2A` (by direction); others throw `0x26`.
-  `tol` draws a small blade instead **[guess]** until the item
-  graphics are decoded.
+  `tol` draws the same item icons, decoded at run time from
+  `ALLDATA.CRN` (`missile_icon`). The small blade it drew before is
+  kept only as a fallback if the icons cannot be read.
 
 ### Monster death `$40D8` [code]
 
@@ -385,7 +386,7 @@ level. Saves from before, with a `score` line, load as before.
   dungeons) decoded.
 - **Not built yet:** food, item drops, the thrown dagger and axe, NPC
   objects and guards, and sound effects.
-- **The missile sprite** is a placeholder blade.
+- **The missile sprite** is the Amiga's item icon (arrows or rock).
 
 ## Remastered differences (NES QoL items 8, 12 and 13)
 

@@ -1624,7 +1624,7 @@ impl Game {
             }
         }
         if let Some(ms) = self.combat.missile {
-            draw_missile(f, ms, cx, cy);
+            self.draw_missile(f, ms, cx, cy);
         }
         // Outdoor day/night light: only the world view (tiles, items,
         // people, monsters), before the status bar, candle, compass,
@@ -2328,9 +2328,30 @@ fn draw_candle_with_holder(
     }
 }
 
-/// The monster missile: a small blade (the game draws an item sprite;
-/// item graphics are not decoded yet).
-fn draw_missile(f: &mut Frame, m: combat::Missile, cx: i64, cy: i64) {
+impl Game {
+    /// The monster missile: the Amiga draws it as an item icon
+    /// (`$198C` writes the icon into item slot 24, see
+    /// [`combat::missile_icon`]). The small blade is only a fallback
+    /// when the item icons are missing.
+    fn draw_missile(&self, f: &mut Frame, m: combat::Missile, cx: i64, cy: i64) {
+        let icon = combat::missile_icon(m.from_type, m.dir);
+        if self
+            .world
+            .icons
+            .get(icon)
+            .is_some_and(|ic| ic.iter().any(Option::is_some))
+        {
+            self.world
+                .draw_icon(f, icon, m.x * game::TILE_PX - cx, m.y * game::TILE_PX - cy);
+            return;
+        }
+        draw_missile_fallback(f, m, cx, cy);
+    }
+}
+
+/// Fallback monster missile: a small blade, used only when the item
+/// icons could not be read.
+fn draw_missile_fallback(f: &mut Frame, m: combat::Missile, cx: i64, cy: i64) {
     let x = m.x * game::TILE_PX + 4 - cx;
     let y = m.y * game::TILE_PX + 4 - cy;
     let (dx, dy) = match m.dir {
@@ -7031,5 +7052,55 @@ mod idle_default_tests {
         assert!(Settings::default().with_classic_rules().idle_animations);
         let (off, _) = Settings::parse("[game]\nidle_animations = off\n");
         assert!(!off.idle_animations);
+    }
+}
+
+#[cfg(test)]
+mod missile_sprite_tests {
+    use super::*;
+
+    /// The missile icons (arrows 0x23, 0x25, 0x29, 0x2A and rock 0x26)
+    /// decode from the player's own files, the same from the WHDLoad
+    /// folder and the ADF when both are present.
+    #[test]
+    fn missile_icons_decode_from_amiga_files() {
+        let mut seen: Vec<Vec<[Option<[u8; 3]>; 64]>> = Vec::new();
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(p) = std::env::var_os("TOL_AMIGA") {
+            paths.push(p.into());
+        }
+        for p in [
+            "/workspace/tol-work/amiga/TimesOfLore",
+            "/workspace/tol-work/adf/disk.adf",
+        ] {
+            let p = std::path::PathBuf::from(p);
+            if p.exists() && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        if paths.is_empty() {
+            eprintln!("no Amiga files; skipped");
+            return;
+        }
+        for p in paths {
+            let src = tol_amiga::source::AmigaSource::open(&p).unwrap();
+            let world = Overworld::load(&src).unwrap();
+            let icons: Vec<_> = [0x23usize, 0x25, 0x26, 0x29, 0x2A]
+                .iter()
+                .map(|&i| {
+                    let ic = world.icons[i];
+                    assert!(
+                        ic.iter().any(Option::is_some),
+                        "missile icon {i} is empty in {}",
+                        p.display()
+                    );
+                    ic
+                })
+                .collect();
+            seen.push(icons);
+        }
+        for other in &seen[1..] {
+            assert_eq!(&seen[0], other, "missile icons differ between copies");
+        }
     }
 }
