@@ -116,6 +116,18 @@ impl View {
 }
 
 /// Upscaling / anti-aliasing filter when presenting the pixel-art frame.
+/// Optional CRT look (`crt` in `[video]`).
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Crt {
+    #[default]
+    Off,
+    /// Dark lines between the pixel rows.
+    Scanlines,
+    /// Scanlines, a little warmth and a soft vignette.
+    Crt,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AntiAliasing {
     /// Crisp nearest-neighbour pixels with integer scaling.
@@ -160,6 +172,8 @@ pub struct Settings {
     /// The authentic Amiga screen frame (`TOL.PIC`) around the Classic
     /// view's small window, from the player's own files.
     pub amiga_frame: bool,
+    /// Optional scanlines / CRT look.
+    pub crt: Crt,
     pub fullscreen: bool,
     pub scale: u32,
     // [audio]: music = the Amiga tunes (M_TUNE1-3: title, intro, ending;
@@ -247,6 +261,7 @@ impl Default for Settings {
             view: View::Full,
             anti_aliasing: AntiAliasing::Off,
             amiga_frame: false,
+            crt: Crt::Off,
             fullscreen: false,
             scale: 3,
             music: true,
@@ -299,6 +314,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames; off: one frame, as on the Amiga" },
     Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "2x", "wide2x", "classic"], help: "full 320x200, wide 16:9, 2x expanded (640x400 / 768x432), or Amiga window" },
     Entry { section: "video", key: "amiga_frame", label: "Amiga frame", options: ON_OFF, help: "Classic view: the original TOL.PIC screen frame, parchment and candle place (from your Amiga files)" },
+    Entry { section: "video", key: "crt", label: "CRT filter", options: &["off", "scanlines", "crt"], help: "off: plain pixels; scanlines: dark lines between rows; crt: scanlines, slight warmth and vignette" },
     Entry { section: "video", key: "anti_aliasing", label: "Anti-aliasing", options: &["off", "sharp", "smooth"], help: "off: crisp nearest pixels; sharp: sharp-bilinear; smooth: bilinear" },
     Entry { section: "video", key: "fullscreen", label: "Fullscreen", options: ON_OFF, help: "start in fullscreen (F11 toggles)" },
     Entry { section: "video", key: "scale", label: "Window scale", options: &["1", "2", "3", "4", "5", "6"], help: "initial window size" },
@@ -448,6 +464,12 @@ impl Settings {
                 View::Classic => "classic",
             }
             .into(),
+            "crt" => match self.crt {
+                Crt::Off => "off",
+                Crt::Scanlines => "scanlines",
+                Crt::Crt => "crt",
+            }
+            .into(),
             "anti_aliasing" => match self.anti_aliasing {
                 AntiAliasing::Off => "off",
                 AntiAliasing::Sharp => "sharp",
@@ -549,6 +571,14 @@ impl Settings {
                     "sharp" | "sharp-bilinear" | "best" => AntiAliasing::Sharp,
                     "smooth" | "linear" | "bilinear" | "on" => AntiAliasing::Smooth,
                     _ => return Err(format!("expected off, sharp or smooth, got {v:?}")),
+                }
+            }
+            "crt" | "filter" => {
+                self.crt = match v.to_ascii_lowercase().as_str() {
+                    "off" | "none" => Crt::Off,
+                    "scanlines" | "scanline" | "lines" => Crt::Scanlines,
+                    "crt" | "on" => Crt::Crt,
+                    _ => return Err(format!("expected off, scanlines or crt, got {v:?}")),
                 }
             }
             "fullscreen" => self.fullscreen = parse_bool(v)?,

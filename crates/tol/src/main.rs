@@ -1626,7 +1626,24 @@ impl Game {
         // the dungeons keep their own light.
         if self.state.inside.is_none() && self.state.dungeon.is_none() {
             let into = (self.combat.clock % combat::HOUR_TICKS) as f32 / combat::HOUR_TICKS as f32;
-            tint_daylight(f, daylight(self.combat.hour(), into));
+            let tint = daylight(self.combat.hour(), into);
+            tint_daylight(f, tint);
+            // Warm light pools around lit fires at dusk and night.
+            let dark = 256 - tint.iter().map(|&t| t as u32).sum::<u32>() / 3;
+            if dark > 0 {
+                let p = self.player;
+                let (ww, wh) = self.world.size();
+                let (cx, cy) = camera(p.x, p.y, ww as i64, wh as i64, f.w as i64, f.h as i64);
+                let mut fires = Vec::new();
+                for ty in cy.div_euclid(8) - 4..=(cy + f.h as i64).div_euclid(8) + 4 {
+                    for tx in cx.div_euclid(8) - 4..=(cx + f.w as i64).div_euclid(8) + 4 {
+                        if self.world.is_fire(tx, ty) {
+                            fires.push((tx * 8 + 4 - cx, ty * 8 + 4 - cy));
+                        }
+                    }
+                }
+                glow_fires(f, &fires, dark as i32, self.play_ticks);
+            }
         }
     }
 
@@ -1886,6 +1903,84 @@ fn daylight(hour: u64, into_hour: f32) -> [u16; 3] {
         13..=15 | 0 => mix(NIGHT, NIGHT, 0.0),
         1 => mix(NIGHT, TWILIGHT, t),
         _ => mix(TWILIGHT, DAY, t),
+    }
+}
+
+/// Warm light pools around the fires at `fires` (screen pixels).
+/// `dark` is how far the daylight tint is from day (0 = day, about 120
+/// at night). Each fire lights a radius of about 28 pixels, fading
+/// quadratically, and flickers slightly.
+fn glow_fires(f: &mut Frame, fires: &[(i64, i64)], dark: i32, tick: u64) {
+    if fires.is_empty() {
+        return;
+    }
+    const R: i64 = 28;
+    let flicker = [0, 1, 0, -1, 1, 0][(tick / 6 % 6) as usize];
+    let strength = (dark + flicker * 3).clamp(0, 160);
+    for y in 0..f.h as i64 {
+        for x in 0..f.w as i64 {
+            let mut light = 0i32;
+            for &(fx, fy) in fires {
+                let (dx, dy) = (x - fx, y - fy);
+                let d2 = dx * dx + dy * dy;
+                if d2 < R * R {
+                    let l = ((R * R - d2) * 256 / (R * R)) as i32;
+                    light += l * l / 256;
+                }
+            }
+            if light == 0 {
+                continue;
+            }
+            let light = light.min(256) * strength / 256;
+            let i = ((y * f.w as i64 + x) * 3) as usize;
+            // Undo part of the night tint and add warmth.
+            let boost = [light * 3 / 4, light * 2 / 5, light / 8];
+            for k in 0..3 {
+                let v = f.px[i + k] as i32;
+                f.px[i + k] = (v + (255 - v) * boost[k] / 256).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// Optional CRT look on a presented frame. `unit` is how many output
+/// pixels one game pixel row takes (at least 1): the last output row of
+/// every game pixel row is darkened for scanlines. `crt` also adds a
+/// slight warmth and a soft vignette towards the corners.
+fn apply_crt(f: &mut Frame, mode: settings::Crt, unit: usize) {
+    if mode == settings::Crt::Off || f.w == 0 || f.h == 0 {
+        return;
+    }
+    let unit = unit.max(1);
+    let full = mode == settings::Crt::Crt;
+    let (w, h) = (f.w as i64, f.h as i64);
+    for y in 0..f.h {
+        let scan = unit >= 2 && y % unit == unit - 1 || unit == 1 && y % 2 == 1;
+        for x in 0..f.w {
+            let i = (y * f.w + x) * 3;
+            let mut c = [f.px[i] as i32, f.px[i + 1] as i32, f.px[i + 2] as i32];
+            if full {
+                // Slight warmth: a touch more red, a touch less blue.
+                c[0] = c[0] * 262 / 256;
+                c[2] = c[2] * 244 / 256;
+                // Vignette: darken towards the corners, up to ~30%.
+                let dx = (x as i64 * 2 - w) * 256 / w.max(1);
+                let dy = (y as i64 * 2 - h) * 256 / h.max(1);
+                let d2 = (dx * dx + dy * dy) as i32;
+                let v = (d2 - 40000).max(0) * 80 / 90000;
+                for ch in &mut c {
+                    *ch = *ch * (256 - v.min(80)) / 256;
+                }
+            }
+            if scan {
+                for ch in &mut c {
+                    *ch = *ch * (if full { 150 } else { 170 }) / 256;
+                }
+            }
+            for k in 0..3 {
+                f.px[i + k] = c[k].clamp(0, 255) as u8;
+            }
+        }
     }
 }
 
@@ -2451,7 +2546,9 @@ fn main() -> ExitCode {
             None => message_frame(&messages),
         };
         let scale = args.scale.unwrap_or(1) as usize;
-        if let Err(e) = scaled_filtered(&frame, scale, settings.anti_aliasing).save_png(out) {
+        let mut shot = scaled_filtered(&frame, scale, settings.anti_aliasing);
+        apply_crt(&mut shot, settings.crt, scale.max(1));
+        if let Err(e) = shot.save_png(out) {
             eprintln!("tol: {e}");
             return ExitCode::from(1);
         }
@@ -3314,6 +3411,73 @@ fn run_window(
             dh,
         );
         canvas.copy(&texture, None, dst)?;
+        // Optional CRT look, drawn over the presented picture so it
+        // follows the output rows whatever the anti-aliasing mode.
+        if let Some(g) = &game {
+            let mode = g.settings.crt;
+            if mode != settings::Crt::Off && dh > 0 && img.h > 0 {
+                use sdl2::pixels::Color;
+                let full = mode == settings::Crt::Crt;
+                canvas.set_blend_mode(sdl2::render::BlendMode::Blend);
+                if full {
+                    canvas.set_draw_color(Color::RGBA(255, 150, 40, 14));
+                    let _ = canvas.fill_rect(dst);
+                    // Soft vignette: darken bands near the edges.
+                    let bands = 6i32;
+                    let bw = (dw as i32 / 12).max(1);
+                    let bh = (dh as i32 / 12).max(1);
+                    for b in 0..bands {
+                        let a = (10 * (bands - b)) as u8;
+                        canvas.set_draw_color(Color::RGBA(0, 0, 0, a));
+                        let (x0, y0) = (dst.x() + b * bw / bands, dst.y() + b * bh / bands);
+                        let (w, h) = (
+                            dw as i32 - 2 * b * bw / bands,
+                            dh as i32 - 2 * b * bh / bands,
+                        );
+                        let t = (bw / bands).max(1);
+                        let u = (bh / bands).max(1);
+                        let _ = canvas.fill_rect(sdl2::rect::Rect::new(x0, y0, w as u32, u as u32));
+                        let _ = canvas.fill_rect(sdl2::rect::Rect::new(
+                            x0,
+                            y0 + h - u,
+                            w as u32,
+                            u as u32,
+                        ));
+                        let _ = canvas.fill_rect(sdl2::rect::Rect::new(x0, y0, t as u32, h as u32));
+                        let _ = canvas.fill_rect(sdl2::rect::Rect::new(
+                            x0 + w - t,
+                            y0,
+                            t as u32,
+                            h as u32,
+                        ));
+                    }
+                }
+                let unit = (dh / img.h as u32).max(1);
+                let thick = if unit >= 3 { unit / 3 } else { 1 };
+                canvas.set_draw_color(Color::RGBA(0, 0, 0, if full { 105 } else { 85 }));
+                let mut row = 0u32;
+                while row < img.h as u32 {
+                    let y = if unit >= 2 {
+                        (row + 1) * unit - thick
+                    } else if row % 2 == 1 {
+                        row
+                    } else {
+                        row += 1;
+                        continue;
+                    };
+                    if y < dh {
+                        let _ = canvas.fill_rect(sdl2::rect::Rect::new(
+                            dst.x(),
+                            dst.y() + y as i32,
+                            dw,
+                            thick.min(dh - y),
+                        ));
+                    }
+                    row += 1;
+                }
+                canvas.set_blend_mode(sdl2::render::BlendMode::None);
+            }
+        }
         canvas.present();
         // present_vsync paces the loop; without vsync (e.g. the dummy
         // driver) avoid spinning.
@@ -4966,6 +5130,38 @@ mod playtest_fixes_2_tests {
             has_mid(&smooth),
             "Smooth must produce bilinear transition pixels"
         );
+    }
+
+    #[test]
+    fn crt_filter_scanlines_and_off() {
+        let mut s = settings::Settings::default();
+        assert_eq!(s.crt, settings::Crt::Off);
+        s.set("crt", "scanlines").unwrap();
+        assert_eq!(s.crt, settings::Crt::Scanlines);
+        s.set("filter", "crt").unwrap();
+        assert_eq!(s.crt, settings::Crt::Crt);
+        assert!(s.set("crt", "blur").is_err());
+        s.set("crt", "off").unwrap();
+
+        let mut base = Frame::new(8, 6);
+        base.px.fill(200);
+        let mut off = base.clone();
+        apply_crt(&mut off, settings::Crt::Off, 3);
+        assert_eq!(off.px, base.px);
+
+        let mut scan = scaled(&base, 3);
+        apply_crt(&mut scan, settings::Crt::Scanlines, 3);
+        let row = |f: &Frame, y: usize| f.px[y * f.w * 3] as i32;
+        // Last output row of each game pixel row is darker.
+        assert!(row(&scan, 2) < row(&scan, 1));
+        assert_eq!(row(&scan, 0), 200);
+        assert_eq!(row(&scan, 1), 200);
+
+        let mut crt = scaled(&base, 3);
+        apply_crt(&mut crt, settings::Crt::Crt, 3);
+        let corner = crt.px[0] as i32;
+        let mid = (crt.h / 2 * crt.w + crt.w / 2) * 3;
+        assert!(corner < crt.px[mid] as i32, "vignette darkens corners");
     }
 
     #[test]

@@ -558,6 +558,27 @@ impl Overworld {
             .map(|t| (t, false))
     }
 
+    /// Whether the outdoor tile at (tx, ty) is a lit fire: one of the
+    /// animated tiles 160-191 (`$90A6`) whose picture is mostly warm
+    /// flame colours (the braziers, camp fires and torches), rather
+    /// than water, surf or stars.
+    pub fn is_fire(&self, tx: i64, ty: i64) -> bool {
+        let Some(t) = self.tile(tx, ty, None) else {
+            return false;
+        };
+        if !(160..=191).contains(&t) {
+            return false;
+        }
+        let Some(px) = self.tiles_a.get(t as usize) else {
+            return false;
+        };
+        let warm = px
+            .iter()
+            .filter(|c| c[0] >= 180 && c[1] >= 80 && c[2] < 120 && c[0] > c[2] + 80)
+            .count();
+        warm >= 6
+    }
+
     /// Attribute of the tile at (tx, ty); off the map counts as blocked.
     pub fn attr(&self, tx: i64, ty: i64, inside: Option<Inside>) -> u8 {
         self.attr_view(tx, ty, inside, false)
