@@ -1078,4 +1078,176 @@ mod tests {
         assert!(h.people.list[h.people.by_slot(0x36).unwrap()].gone);
         assert!(h.plot.as_ref().unwrap().won);
     }
+
+    /// The optional side quests, each end to end on the player's own
+    /// game (`TOL_AMIGA`), checked against the game's own data and plot
+    /// code: the woodsman's dagger, the bootmaker, the axe seller, Prior
+    /// Kane's holy water, the ring bearer and the green scroll.
+    #[test]
+    fn side_quests_with_amiga_files() {
+        use crate::menu::{Page, Pick, Say};
+        use crate::world::{Inside, Overworld};
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(std::path::Path::new(&path)).unwrap();
+        fn fresh(src: &tol_amiga::source::AmigaSource) -> Game {
+            let world = Overworld::load(src).unwrap();
+            let mut g = Game::new(
+                world,
+                &crate::Args::default(),
+                crate::settings::Settings::default(),
+            );
+            g.saves = None;
+            g.settings_path = None;
+            g.show_title();
+            g.new_game(1);
+            g.menu.close();
+            g
+        }
+        fn visit(g: &mut Game, slot: usize) {
+            let i = g.people.by_slot(slot).expect("person placed");
+            let p = g.people.list[i];
+            g.player.x = (p.x + 1) * 8 + 4;
+            g.player.y = (p.y + 4) * 8 + 4;
+            g.state.dungeon = None;
+            g.state.inside = if p.building < 0 {
+                None
+            } else {
+                let k = g
+                    .world
+                    .placements
+                    .list
+                    .iter()
+                    .position(|q| q.slot as i16 == p.building)
+                    .expect("building");
+                Some(Inside {
+                    placement: k,
+                    layer: (p.layer ^ 3) as usize,
+                })
+            };
+            g.menu.close();
+        }
+        fn stand_by_item(g: &mut Game, s: usize) {
+            let it = g.items.slots[s];
+            assert!(it.on_ground(), "item {s} lies on the ground: {it:?}");
+            g.state.dungeon = None;
+            g.state.inside = if it.building < 0 {
+                None
+            } else {
+                let k = g
+                    .world
+                    .placements
+                    .list
+                    .iter()
+                    .position(|q| q.slot as i16 == it.building)
+                    .expect("building");
+                Some(Inside {
+                    placement: k,
+                    layer: (it.layer ^ 3) as usize,
+                })
+            };
+            g.player.x = it.x as i64 * 8 + 4;
+            g.player.y = (it.y as i64 + 1) * 8 + 4;
+            g.menu.close();
+        }
+        fn pack_slot(g: &Game, ty: u8) -> usize {
+            g.items
+                .pack
+                .iter()
+                .copied()
+                .find(|&s| g.items.slots[s].ty == ty)
+                .expect("in the pack")
+        }
+
+        // 1. The woodsman's house: the dagger lies there; take it.
+        let mut g = fresh(&src);
+        let dagger = g.items.slots.iter().position(|s| s.ty == 6).unwrap();
+        assert_eq!(
+            g.items.slots[dagger].building, 40,
+            "the dagger is in the woodsman's house"
+        );
+        stand_by_item(&mut g, dagger);
+        g.do_pick(Pick::Take, dagger);
+        assert!(g.items.has(6), "took the dagger");
+
+        // 2. The bootmaker: asks a question; yes unlocks the boots offer
+        //    (action 8), 77 gold; wearing them doubles the walking speed.
+        let mut g = fresh(&src);
+        g.items.gold = 200;
+        visit(&mut g, 19);
+        g.do_pick(Pick::Talk, 19);
+        assert!(
+            g.people.offer(g.mem(), 19).is_none(),
+            "no offer before the answer"
+        );
+        g.do_say(19, Say::Yes);
+        let offer = g
+            .people
+            .offer(g.mem(), 19)
+            .expect("boots offered after yes");
+        assert_eq!((offer.item, offer.price), (22, 77));
+        g.menu.close();
+        g.do_say(19, Say::Buy);
+        assert!(g.items.has(22), "bought the boots");
+        assert_eq!(g.items.gold, 200 - 77);
+        let boots = pack_slot(&g, 22);
+        g.do_pick(Pick::Use, boots);
+        assert!(g.items.boots, "the boots are worn");
+
+        // 3. The axe seller: 95 gold for the magic axe.
+        let mut g = fresh(&src);
+        g.items.gold = 200;
+        visit(&mut g, 47);
+        let offer = g.people.offer(g.mem(), 47).expect("axe offered");
+        assert_eq!((offer.item, offer.price), (14, 95));
+        g.do_say(47, Say::Buy);
+        assert!(g.items.has(14), "bought the axe");
+        assert_eq!(g.items.gold, 200 - 95);
+        // Too little gold: refused.
+        let mut g = fresh(&src);
+        g.items.gold = 10;
+        visit(&mut g, 47);
+        g.do_say(47, Say::Buy);
+        assert!(
+            !g.items.has(14) && g.items.gold == 10,
+            "cannot afford the axe"
+        );
+
+        // 4. Prior Kane's holy water: 25 gold.
+        let mut g = fresh(&src);
+        g.items.gold = 100;
+        visit(&mut g, 43);
+        let offer = g.people.offer(g.mem(), 43).expect("holy water offered");
+        assert_eq!((offer.item, offer.price), (25, 25));
+        g.do_say(43, Say::Buy);
+        assert!(g.items.has(25), "bought holy water");
+        assert_eq!(g.items.gold, 75);
+
+        // 5. The ring bearer (slot 67) carries the ring; killing them
+        //    drops it, and using it is spent.
+        let mut g = fresh(&src);
+        let ring = g.items.slots.iter().position(|s| s.ty == 28).unwrap();
+        assert_eq!(g.items.slots[ring].owner, 67, "the ring bearer has it");
+        g.plot_kill(67);
+        assert_eq!(g.items.slots[ring].owner, -1, "the ring drops");
+        stand_by_item(&mut g, ring);
+        g.do_pick(Pick::Take, ring);
+        assert!(g.items.has(28), "took the ring");
+        let s = pack_slot(&g, 28);
+        g.do_pick(Pick::Use, s);
+        assert!(!g.items.has(28), "the ring is used up");
+
+        // 6. The green scroll lies in building 14; using it opens travel.
+        let mut g = fresh(&src);
+        let scroll = g.items.slots.iter().position(|s| s.ty == 3).unwrap();
+        assert_eq!(g.items.slots[scroll].building, 14);
+        stand_by_item(&mut g, scroll);
+        g.do_pick(Pick::Take, scroll);
+        assert!(g.items.has(3), "took the green scroll");
+        let s = pack_slot(&g, 3);
+        g.do_pick(Pick::Use, s);
+        assert_eq!(g.menu.top().map(|t| t.page), Some(Page::Travel));
+    }
 }

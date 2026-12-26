@@ -503,13 +503,15 @@ impl Terrain for WorldTerrain<'_> {
                         self.state.area = Some(3);
                     } else if self.state.held.contains(&items::WHITE_KEY) {
                         self.state.area = Some(2);
-                        self.state.say("You unlock the door with the White Key.");
+                        // `$7752`: "Using the *, you unlock the door."
+                        self.state.say("Using the White Key, you unlock the door.");
                     } else {
                         self.state.say("The door is locked.");
                         return false;
                     }
                     if self.state.area.is_some() {
-                        self.state.say("You descend into the depths.");
+                        // `$77BA`
+                        self.state.say("You descend into the bowels of the earth.");
                     }
                     return false;
                 };
@@ -6447,5 +6449,105 @@ mod crime_frame_tests {
         let mut off = Frame::new(320, 200);
         g.draw(&mut off);
         assert_ne!(off.px, f.px);
+    }
+}
+
+#[cfg(test)]
+mod outdoor_door_tests {
+    use super::*;
+
+    fn game() -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        g.state.inside = None;
+        g.menu.close();
+        Some(g)
+    }
+
+    fn messages(g: &Game) -> Vec<String> {
+        g.state
+            .message
+            .iter()
+            .map(|m| m.0.clone())
+            .chain(g.state.message_queue.iter().cloned())
+            .collect()
+    }
+
+    /// `$772C`: the doors outside any building are the dungeon
+    /// entrances. The eastern one (x >= 1024) is open; the western one
+    /// needs the White Key.
+    #[test]
+    fn outdoor_doors_lead_to_the_dungeons_with_amiga_files() {
+        let Some(mut g) = game() else {
+            return;
+        };
+        // Every door outside the placements, on the outdoor map.
+        let (ww, wh) = g.world.size();
+        let mut doors = Vec::new();
+        for ty in 0..(wh / 8) as i64 {
+            for tx in 0..(ww / 8) as i64 {
+                if Attr::from_value(g.world.attr_view(tx, ty, None, false)) == Attr::Door
+                    && g.world.placement_at(tx, ty).is_none()
+                {
+                    doors.push((tx, ty));
+                }
+            }
+        }
+        assert_eq!(
+            doors,
+            [
+                (863, 925),
+                (864, 925),
+                (865, 925),
+                (866, 925),
+                (1095, 1170),
+                (1096, 1170),
+                (1097, 1170)
+            ],
+            "the two dungeon entrances"
+        );
+
+        // Eastern entrance: open, area 3.
+        g.player.x = 1096 * 8 + 4;
+        g.player.y = 1172 * 8 + 4;
+        for _ in 0..40 {
+            g.tick(game::Input { dx: 0, dy: -1 });
+        }
+        assert_eq!(g.state.dungeon, Some(3), "eastern door leads to area 3");
+        assert!(messages(&g)
+            .iter()
+            .any(|m| m == "You descend into the bowels of the earth."));
+
+        // Western entrance without the key: locked.
+        let Some(mut g) = game() else {
+            return;
+        };
+        g.player.x = 864 * 8 + 4;
+        g.player.y = 927 * 8 + 4;
+        for _ in 0..40 {
+            g.tick(game::Input { dx: 0, dy: -1 });
+        }
+        assert_eq!(g.state.dungeon, None, "western door stays locked");
+        assert!(messages(&g).iter().any(|m| m == "The door is locked."));
+
+        // With the White Key: unlocked, area 2, key kept.
+        assert!(g.items.receive(items::WHITE_KEY));
+        for _ in 0..40 {
+            g.tick(game::Input { dx: 0, dy: -1 });
+        }
+        assert_eq!(g.state.dungeon, Some(2), "western door leads to area 2");
+        assert!(g.items.has(items::WHITE_KEY), "the key is not used up");
+        let m = messages(&g);
+        assert!(
+            m.iter()
+                .any(|m| m == "Using the White Key, you unlock the door."),
+            "{m:?}"
+        );
     }
 }
