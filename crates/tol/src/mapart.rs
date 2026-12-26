@@ -358,6 +358,206 @@ pub fn find(explicit: Option<&Path>, amiga: Option<&Path>) -> (Option<Art>, Vec<
     (None, notes)
 }
 
+/// Landmarks that exist both in the world and on the illustration:
+/// (world tile x, y, fraction of the picture's width, of its height).
+/// Plain numbers, measured by hand on the pictures.
+pub type Landmark = (f64, f64, f64, f64);
+
+/// For scans and photos of the paper map (as the 2203x1551 scan).
+pub const SCAN_LANDMARKS: &[Landmark] = &[
+    (664.0, 592.0, 0.3382, 0.3643),   // Eralan
+    (688.0, 1224.0, 0.3563, 0.7898),  // Lankwell
+    (1216.0, 160.0, 0.6060, 0.0825),  // Rhyder
+    (1376.0, 672.0, 0.6491, 0.4030),  // Treela
+    (1512.0, 912.0, 0.7762, 0.5770),  // Hampton
+    (1872.0, 1408.0, 0.9192, 0.8962), // Ganestor
+    (1880.0, 352.0, 0.8625, 0.2437),  // Temple of Angor
+    (1112.0, 344.0, 0.4163, 0.1515),  // the tower in the Dark Forest
+    (1112.0, 1008.0, 0.5184, 0.6035), // the Last Hope Inn
+];
+
+/// For the WHDLoad `Map` picture (640x400).
+pub const WHD_LANDMARKS: &[Landmark] = &[
+    (664.0, 592.0, 0.3375, 0.4000),
+    (688.0, 1224.0, 0.3531, 0.7900),
+    (1216.0, 160.0, 0.6063, 0.1050),
+    (1376.0, 672.0, 0.6469, 0.4150),
+    (1512.0, 912.0, 0.7703, 0.5800),
+    (1872.0, 1408.0, 0.9031, 0.8750),
+    (1880.0, 352.0, 0.8469, 0.2500),
+    (1112.0, 344.0, 0.4156, 0.1875),
+    (1112.0, 1008.0, 0.5156, 0.6125),
+];
+
+fn u(r2: f64) -> f64 {
+    if r2 <= 1e-12 {
+        0.0
+    } else {
+        0.5 * r2 * r2.ln()
+    }
+}
+
+/// Solves `a x = b` by Gaussian elimination with partial pivoting.
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[piv][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, piv);
+        b.swap(col, piv);
+        for r in col + 1..n {
+            let f = a[r][col] / a[col][col];
+            if f != 0.0 {
+                for c in col..n {
+                    let v = a[col][c];
+                    a[r][c] -= f * v;
+                }
+                b[r] -= f * b[col];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let s: f64 = (r + 1..n).map(|c| a[r][c] * x[c]).sum();
+        x[r] = (b[r] - s) / a[r][r];
+    }
+    Some(x)
+}
+
+/// A thin-plate spline from world tiles to picture pixels: an affine
+/// part plus a smooth correction that meets every landmark exactly.
+#[derive(Debug, Clone)]
+pub struct Warp {
+    pts: Vec<(f64, f64)>,
+    wx: Vec<f64>,
+    wy: Vec<f64>,
+}
+
+impl Warp {
+    pub fn new(landmarks: &[Landmark], w: usize, h: usize) -> Option<Warp> {
+        let n = landmarks.len();
+        if n < 3 {
+            return None;
+        }
+        let pts: Vec<(f64, f64)> = landmarks.iter().map(|l| (l.0, l.1)).collect();
+        let m = n + 3;
+        let mut a = vec![vec![0.0; m]; m];
+        for i in 0..n {
+            for j in 0..n {
+                let (dx, dy) = (pts[i].0 - pts[j].0, pts[i].1 - pts[j].1);
+                a[i][j] = u(dx * dx + dy * dy);
+            }
+            a[i][n] = 1.0;
+            a[i][n + 1] = pts[i].0;
+            a[i][n + 2] = pts[i].1;
+            a[n][i] = 1.0;
+            a[n + 1][i] = pts[i].0;
+            a[n + 2][i] = pts[i].1;
+        }
+        let bx: Vec<f64> = landmarks
+            .iter()
+            .map(|l| l.2 * w as f64)
+            .chain([0.0; 3])
+            .collect();
+        let by: Vec<f64> = landmarks
+            .iter()
+            .map(|l| l.3 * h as f64)
+            .chain([0.0; 3])
+            .collect();
+        let wx = solve(a.clone(), bx)?;
+        let wy = solve(a, by)?;
+        Some(Warp { pts, wx, wy })
+    }
+
+    /// Picture pixel for a world tile.
+    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
+        let n = self.pts.len();
+        let mut sx = self.wx[n] + self.wx[n + 1] * x + self.wx[n + 2] * y;
+        let mut sy = self.wy[n] + self.wy[n + 1] * x + self.wy[n + 2] * y;
+        for (i, &(px, py)) in self.pts.iter().enumerate() {
+            let r2 = (x - px) * (x - px) + (y - py) * (y - py);
+            let k = u(r2);
+            sx += self.wx[i] * k;
+            sy += self.wy[i] * k;
+        }
+        (sx, sy)
+    }
+}
+
+impl Warp {
+    /// World tile for a picture pixel: the inverse of [`Warp::map`], by
+    /// Newton's method (used for the fog of war and the check overlay).
+    pub fn unmap(&self, px: f64, py: f64) -> (f64, f64) {
+        let n = self.pts.len();
+        // Start from the inverse of the affine part.
+        let (a, b, c) = (self.wx[n], self.wx[n + 1], self.wx[n + 2]);
+        let (d, e, f) = (self.wy[n], self.wy[n + 1], self.wy[n + 2]);
+        let det = b * f - c * e;
+        let (mut x, mut y) = if det.abs() > 1e-12 {
+            (
+                (f * (px - a) - c * (py - d)) / det,
+                (-e * (px - a) + b * (py - d)) / det,
+            )
+        } else {
+            (1000.0, 700.0)
+        };
+        let err = |x: f64, y: f64| {
+            let (mx, my) = self.map(x, y);
+            (mx - px).hypot(my - py)
+        };
+        // Newton with a line search, so it cannot run away.
+        for _ in 0..60 {
+            let (mx, my) = self.map(x, y);
+            let (rx, ry) = (mx - px, my - py);
+            if rx.abs() + ry.abs() < 1e-7 {
+                break;
+            }
+            let h = 0.5;
+            let (ax, ay) = self.map(x + h, y);
+            let (bx, by) = self.map(x, y + h);
+            let (jxx, jyx) = ((ax - mx) / h, (ay - my) / h);
+            let (jxy, jyy) = ((bx - mx) / h, (by - my) / h);
+            let jd = jxx * jyy - jxy * jyx;
+            if jd.abs() < 1e-12 {
+                break;
+            }
+            let dx = (jyy * rx - jxy * ry) / jd;
+            let dy = (-jyx * rx + jxx * ry) / jd;
+            let e0 = err(x, y);
+            let mut t = 1.0;
+            let mut moved = false;
+            for _ in 0..12 {
+                if err(x - t * dx, y - t * dy) < e0 {
+                    x -= t * dx;
+                    y -= t * dy;
+                    moved = true;
+                    break;
+                }
+                t /= 2.0;
+            }
+            if !moved {
+                break;
+            }
+        }
+        if err(x, y) > 1e-3 {
+            // Last resort: the landmark nearest in the picture.
+            let mut best = f64::INFINITY;
+            for &(lx, ly) in &self.pts {
+                let (mx, my) = self.map(lx, ly);
+                let d = (mx - px).hypot(my - py);
+                if d < best {
+                    best = d;
+                    x = lx;
+                    y = ly;
+                }
+            }
+        }
+        (x, y)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,205 +807,5 @@ mod tests {
             assert_eq!(a.kind, Kind::Scan);
             assert!(a.picture.w > 1000 && a.picture.h > 700);
         }
-    }
-}
-
-/// Landmarks that exist both in the world and on the illustration:
-/// (world tile x, y, fraction of the picture's width, of its height).
-/// Plain numbers, measured by hand on the pictures.
-pub type Landmark = (f64, f64, f64, f64);
-
-/// For scans and photos of the paper map (as the 2203x1551 scan).
-pub const SCAN_LANDMARKS: &[Landmark] = &[
-    (664.0, 592.0, 0.3382, 0.3643),   // Eralan
-    (688.0, 1224.0, 0.3563, 0.7898),  // Lankwell
-    (1216.0, 160.0, 0.6060, 0.0825),  // Rhyder
-    (1376.0, 672.0, 0.6491, 0.4030),  // Treela
-    (1512.0, 912.0, 0.7762, 0.5770),  // Hampton
-    (1872.0, 1408.0, 0.9192, 0.8962), // Ganestor
-    (1880.0, 352.0, 0.8625, 0.2437),  // Temple of Angor
-    (1112.0, 344.0, 0.4163, 0.1515),  // the tower in the Dark Forest
-    (1112.0, 1008.0, 0.5184, 0.6035), // the Last Hope Inn
-];
-
-/// For the WHDLoad `Map` picture (640x400).
-pub const WHD_LANDMARKS: &[Landmark] = &[
-    (664.0, 592.0, 0.3375, 0.4000),
-    (688.0, 1224.0, 0.3531, 0.7900),
-    (1216.0, 160.0, 0.6063, 0.1050),
-    (1376.0, 672.0, 0.6469, 0.4150),
-    (1512.0, 912.0, 0.7703, 0.5800),
-    (1872.0, 1408.0, 0.9031, 0.8750),
-    (1880.0, 352.0, 0.8469, 0.2500),
-    (1112.0, 344.0, 0.4156, 0.1875),
-    (1112.0, 1008.0, 0.5156, 0.6125),
-];
-
-fn u(r2: f64) -> f64 {
-    if r2 <= 1e-12 {
-        0.0
-    } else {
-        0.5 * r2 * r2.ln()
-    }
-}
-
-/// Solves `a x = b` by Gaussian elimination with partial pivoting.
-fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
-    let n = b.len();
-    for col in 0..n {
-        let piv = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[piv][col].abs() < 1e-12 {
-            return None;
-        }
-        a.swap(col, piv);
-        b.swap(col, piv);
-        for r in col + 1..n {
-            let f = a[r][col] / a[col][col];
-            if f != 0.0 {
-                for c in col..n {
-                    let v = a[col][c];
-                    a[r][c] -= f * v;
-                }
-                b[r] -= f * b[col];
-            }
-        }
-    }
-    let mut x = vec![0.0; n];
-    for r in (0..n).rev() {
-        let s: f64 = (r + 1..n).map(|c| a[r][c] * x[c]).sum();
-        x[r] = (b[r] - s) / a[r][r];
-    }
-    Some(x)
-}
-
-/// A thin-plate spline from world tiles to picture pixels: an affine
-/// part plus a smooth correction that meets every landmark exactly.
-#[derive(Debug, Clone)]
-pub struct Warp {
-    pts: Vec<(f64, f64)>,
-    wx: Vec<f64>,
-    wy: Vec<f64>,
-}
-
-impl Warp {
-    pub fn new(landmarks: &[Landmark], w: usize, h: usize) -> Option<Warp> {
-        let n = landmarks.len();
-        if n < 3 {
-            return None;
-        }
-        let pts: Vec<(f64, f64)> = landmarks.iter().map(|l| (l.0, l.1)).collect();
-        let m = n + 3;
-        let mut a = vec![vec![0.0; m]; m];
-        for i in 0..n {
-            for j in 0..n {
-                let (dx, dy) = (pts[i].0 - pts[j].0, pts[i].1 - pts[j].1);
-                a[i][j] = u(dx * dx + dy * dy);
-            }
-            a[i][n] = 1.0;
-            a[i][n + 1] = pts[i].0;
-            a[i][n + 2] = pts[i].1;
-            a[n][i] = 1.0;
-            a[n + 1][i] = pts[i].0;
-            a[n + 2][i] = pts[i].1;
-        }
-        let bx: Vec<f64> = landmarks
-            .iter()
-            .map(|l| l.2 * w as f64)
-            .chain([0.0; 3])
-            .collect();
-        let by: Vec<f64> = landmarks
-            .iter()
-            .map(|l| l.3 * h as f64)
-            .chain([0.0; 3])
-            .collect();
-        let wx = solve(a.clone(), bx)?;
-        let wy = solve(a, by)?;
-        Some(Warp { pts, wx, wy })
-    }
-
-    /// Picture pixel for a world tile.
-    pub fn map(&self, x: f64, y: f64) -> (f64, f64) {
-        let n = self.pts.len();
-        let mut sx = self.wx[n] + self.wx[n + 1] * x + self.wx[n + 2] * y;
-        let mut sy = self.wy[n] + self.wy[n + 1] * x + self.wy[n + 2] * y;
-        for (i, &(px, py)) in self.pts.iter().enumerate() {
-            let r2 = (x - px) * (x - px) + (y - py) * (y - py);
-            let k = u(r2);
-            sx += self.wx[i] * k;
-            sy += self.wy[i] * k;
-        }
-        (sx, sy)
-    }
-}
-
-impl Warp {
-    /// World tile for a picture pixel: the inverse of [`Warp::map`], by
-    /// Newton's method (used for the fog of war and the check overlay).
-    pub fn unmap(&self, px: f64, py: f64) -> (f64, f64) {
-        let n = self.pts.len();
-        // Start from the inverse of the affine part.
-        let (a, b, c) = (self.wx[n], self.wx[n + 1], self.wx[n + 2]);
-        let (d, e, f) = (self.wy[n], self.wy[n + 1], self.wy[n + 2]);
-        let det = b * f - c * e;
-        let (mut x, mut y) = if det.abs() > 1e-12 {
-            (
-                (f * (px - a) - c * (py - d)) / det,
-                (-e * (px - a) + b * (py - d)) / det,
-            )
-        } else {
-            (1000.0, 700.0)
-        };
-        let err = |x: f64, y: f64| {
-            let (mx, my) = self.map(x, y);
-            (mx - px).hypot(my - py)
-        };
-        // Newton with a line search, so it cannot run away.
-        for _ in 0..60 {
-            let (mx, my) = self.map(x, y);
-            let (rx, ry) = (mx - px, my - py);
-            if rx.abs() + ry.abs() < 1e-7 {
-                break;
-            }
-            let h = 0.5;
-            let (ax, ay) = self.map(x + h, y);
-            let (bx, by) = self.map(x, y + h);
-            let (jxx, jyx) = ((ax - mx) / h, (ay - my) / h);
-            let (jxy, jyy) = ((bx - mx) / h, (by - my) / h);
-            let jd = jxx * jyy - jxy * jyx;
-            if jd.abs() < 1e-12 {
-                break;
-            }
-            let dx = (jyy * rx - jxy * ry) / jd;
-            let dy = (-jyx * rx + jxx * ry) / jd;
-            let e0 = err(x, y);
-            let mut t = 1.0;
-            let mut moved = false;
-            for _ in 0..12 {
-                if err(x - t * dx, y - t * dy) < e0 {
-                    x -= t * dx;
-                    y -= t * dy;
-                    moved = true;
-                    break;
-                }
-                t /= 2.0;
-            }
-            if !moved {
-                break;
-            }
-        }
-        if err(x, y) > 1e-3 {
-            // Last resort: the landmark nearest in the picture.
-            let mut best = f64::INFINITY;
-            for &(lx, ly) in &self.pts {
-                let (mx, my) = self.map(lx, ly);
-                let d = (mx - px).hypot(my - py);
-                if d < best {
-                    best = d;
-                    x = lx;
-                    y = ly;
-                }
-            }
-        }
-        (x, y)
     }
 }
