@@ -253,6 +253,29 @@ pub fn zdata_sections(data: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The command icon bar's pointer: sprite cell 0 of `ALLDATA.CRN`, a
+/// hand pointing left. `AM-GAME` draws it as sprite slot 0 (frame
+/// `$CFE` = 0) at x = icon * 36 + 30, y = `$B0` = 176 (`$5BE8`,
+/// `$6204`), so the fingertip sits on the chosen icon and the wrist
+/// runs off the bottom of the 200-line screen. It has one frame.
+pub const MENU_POINTER_CELL: usize = 0;
+
+/// Where the Amiga puts the pointer's top-left corner for icon `icon`
+/// (0-7, left to right) on the 320x200 screen.
+pub const MENU_POINTER_X0: usize = 30;
+pub const MENU_POINTER_STEP: usize = 36;
+pub const MENU_POINTER_Y: usize = 176;
+
+/// Decodes the icon bar's hand pointer from decompressed `ALLDATA.CRN`.
+/// Fails if the data is too short or the cell is empty.
+pub fn menu_pointer(alldata: &[u8]) -> Result<IndexedImage, String> {
+    let img = decode_sprite_cell(alldata, MENU_POINTER_CELL)?;
+    if img.transparent.iter().all(|&t| t) {
+        return Err("menu pointer cell is empty".into());
+    }
+    Ok(img)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +360,28 @@ mod tests {
                 (0x280, 0x300)
             ]
         );
+    }
+
+    #[test]
+    fn menu_pointer_decodes_cell_zero() {
+        let mut data = vec![0u8; SPRITE_CELL_BYTES * 2];
+        // Row 12: mask bit clear (opaque) for pixel 3, colour bit 0 set.
+        let row = 12 * SPRITE_ROW_BYTES;
+        data[row..row + 4].copy_from_slice(&0xffff_ffffu32.to_be_bytes());
+        data[row] = 0xef;
+        data[row + 4] = 0x10;
+        let img = menu_pointer(&data).unwrap();
+        assert_eq!((img.w, img.h), (32, 32));
+        assert!(!img.transparent[12 * 32 + 3]);
+        assert_eq!(img.px[12 * 32 + 3], 1);
+        assert!(img.transparent[12 * 32 + 4]);
+        // An empty cell or short data is an error.
+        let mut empty = vec![0u8; SPRITE_CELL_BYTES];
+        for y in 0..32 {
+            let r = y * SPRITE_ROW_BYTES;
+            empty[r..r + 4].copy_from_slice(&0xffff_ffffu32.to_be_bytes());
+        }
+        assert!(menu_pointer(&empty).is_err());
+        assert!(menu_pointer(&data[..10]).is_err());
     }
 }

@@ -313,3 +313,36 @@ fn music_from_m_tunes() {
         assert!(energy > 1.0, "{energy}");
     }
 }
+
+#[test]
+fn menu_hand_pointer_from_alldata() {
+    use tol_amiga::graphics::{menu_pointer, MENU_POINTER_STEP, MENU_POINTER_X0, MENU_POINTER_Y};
+    let Some(src) = source() else { return };
+    let data = alldata(&src);
+    let p = menu_pointer(&data).expect("menu pointer");
+    assert_eq!((p.w, p.h), (32, 32));
+    let opaque = p.transparent.iter().filter(|&&t| !t).count();
+    assert!(opaque > 200, "pointer has {opaque} pixels");
+    // The hand sits low in its cell: the top rows are empty, so at
+    // y 176 the fingertip lands on the icon bar and the wrist is cut
+    // off by the bottom of the screen.
+    let first = (0..p.h)
+        .find(|&y| (0..p.w).any(|x| !p.transparent[y * p.w + x]))
+        .unwrap();
+    assert!(first >= 8, "first drawn row {first}");
+    assert!(MENU_POINTER_Y + first < 200);
+    // The fingertip is at the left edge of the cell.
+    let tip_x = (0..p.w)
+        .find(|&x| (0..p.h).any(|y| !p.transparent[y * p.w + x]))
+        .unwrap();
+    assert!(tip_x <= 2, "fingertip x {tip_x}");
+    // All eight icons are reached, and the last one stays on screen.
+    assert_eq!(MENU_POINTER_X0 + 7 * MENU_POINTER_STEP + 32, 314);
+    // Skin tones and the dark outline are palette indices of the game.
+    assert!(p
+        .px
+        .iter()
+        .zip(&p.transparent)
+        .filter(|(_, &t)| !t)
+        .all(|(&c, _)| c < 16));
+}

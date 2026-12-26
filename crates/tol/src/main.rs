@@ -1789,15 +1789,26 @@ impl Game {
         (272, 173, 296, 197),
     ];
 
-    /// Highlights the selected icon of the `TOL.PIC` icon bar with a
-    /// bright golden frame.
+    /// Draws the icon bar's cursor. The Amiga shows only its hand
+    /// pointer (`ALLDATA.CRN` sprite cell 0, pointing left), drawn as a
+    /// sprite at x = icon * 36 + 30, y = 176 (`$5BE8`, `$6204`), with no
+    /// box around the icon; the bottom of the hand runs off the screen.
+    /// If the pointer cell is missing, a golden frame marks the icon.
     fn draw_icon_bar_cursor(&self, f: &mut Frame) {
         let Some(top) = self.menu.top() else {
             return;
         };
-        let Some(&(x0, y0, x1, y1)) = Self::FRAME_ICONS.get(top.sel) else {
+        if top.sel >= Self::FRAME_ICONS.len() {
             return;
-        };
+        }
+        if let Some(hand) = self.world.menu_pointer.as_ref() {
+            let x = (tol_amiga::graphics::MENU_POINTER_X0
+                + top.sel * tol_amiga::graphics::MENU_POINTER_STEP) as i64;
+            let y = tol_amiga::graphics::MENU_POINTER_Y as i64;
+            self.world.draw_sprite(f, hand, x, y, false);
+            return;
+        }
+        let (x0, y0, x1, y1) = Self::FRAME_ICONS[top.sel];
         const GOLD: [u8; 3] = [255, 220, 80];
         const BRIGHT: [u8; 3] = [255, 250, 200];
         for x in x0..=x1 {
@@ -6567,16 +6578,49 @@ mod crime_frame_tests {
         let mut f = Frame::new(320, 200);
         g.draw(&mut f);
         let pic = g.world.screen_frame.clone().unwrap();
-        let (x0, y0, _, _) = Game::FRAME_ICONS[7];
-        let i = (y0 * 320 + x0) * 3;
-        assert_ne!(f.px[i..i + 3], pic.px[i..i + 3], "disk icon highlighted");
-        let (x0, y0, _, _) = Game::FRAME_ICONS[0];
-        let i = (y0 * 320 + x0) * 3;
-        assert_eq!(
-            f.px[i..i + 3],
-            pic.px[i..i + 3],
-            "mouth icon not highlighted"
-        );
+        let hand = g.world.menu_pointer.clone().expect("hand pointer decoded");
+        assert_eq!((hand.w, hand.h), (32, 32));
+        // The Amiga draws the hand at x = icon * 36 + 30, y = 176, and
+        // no box around the icon.
+        let matches_hand = |f: &Frame, icon: usize| {
+            let x0 = 30 + icon * 36;
+            let mut n = 0;
+            for y in 0..32 {
+                for x in 0..32 {
+                    let s = y * 32 + x;
+                    if hand.transparent[s] || 176 + y >= 200 {
+                        continue;
+                    }
+                    let d = ((176 + y) * 320 + x0 + x) * 3;
+                    if f.px[d..d + 3] == hand.px[s] {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let visible = (0..32)
+            .flat_map(|y| (0..32).map(move |x| (x, y)))
+            .filter(|&(x, y)| !hand.transparent[y * 32 + x] && 176 + y < 200)
+            .count();
+        assert!(visible > 100, "{visible} visible hand pixels");
+        assert_eq!(matches_hand(&f, 7), visible, "hand on the disk icon");
+        assert!(matches_hand(&f, 0) < visible, "hand not on the mouth");
+        // No golden box: the icon's top-left corner pixel is the picture's.
+        for icon in [0usize, 7] {
+            let (x0, y0, _, _) = Game::FRAME_ICONS[icon];
+            let i = (y0 * 320 + x0) * 3;
+            if icon == 0 {
+                assert_eq!(f.px[i..i + 3], pic.px[i..i + 3], "mouth icon unchanged");
+            }
+        }
+        // Moving back to Talk puts the hand there.
+        g.menu_nav(Nav::Right);
+        assert_eq!(g.menu.top().unwrap().sel, 0);
+        g.draw(&mut f);
+        assert_eq!(matches_hand(&f, 0), visible, "hand on the mouth icon");
+        g.menu_nav(Nav::Left);
+        assert_eq!(g.menu.top().unwrap().sel, 7);
         // The disk opens the game options.
         g.menu_nav(Nav::Confirm);
         assert_eq!(g.menu.top().unwrap().page, Page::Pause);

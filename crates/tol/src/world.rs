@@ -192,6 +192,8 @@ pub struct Overworld {
     pub intro: Vec<Frame>,
     /// The Amiga screen frame (`TOL.PIC`), 320x200 RGB, if the file is there.
     pub screen_frame: Option<Frame>,
+    /// The icon bar's hand pointer (`ALLDATA.CRN` sprite cell 0).
+    pub menu_pointer: Option<Sprite>,
     /// The Amiga songs (`M_TUNE1-3`); empty if they could not be read.
     pub tunes: crate::audio::Tunes,
     /// The 8x8 item icons (`None` = transparent).
@@ -347,9 +349,18 @@ impl Overworld {
             .iter()
             .map(|pc| compute_piece_roof(pc, &blocks, &attr_out))
             .collect();
+        let menu_pointer = tol_amiga::graphics::menu_pointer(&alldata)
+            .ok()
+            .map(|img| Sprite {
+                w: img.w,
+                h: img.h,
+                px: img.px.iter().map(|&c| pal[c as usize & 15]).collect(),
+                transparent: img.transparent.clone(),
+            });
         Ok(Overworld {
             overview: std::cell::OnceCell::new(),
             screen_frame,
+            menu_pointer,
             intro,
             tunes,
             anim_first,
