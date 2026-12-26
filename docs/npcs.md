@@ -155,8 +155,12 @@ points and places; `crates/tol/src/npcs.rs` runs them). Differences:
 - wanderers stay within 12 tiles of where they started wandering (the
   Amiga has no limit) **[tol]**;
 - people walking or wandering are also blocked by the player's body;
-- a loaded game starts the schedules over and catches up to its hour,
-  since the pointers are not in the save.
+- a loaded game from an older save starts the schedules over and
+  catches up to its hour. Saves now keep each placed person's position,
+  home, building and floor, kind, facing, AI state, schedule step,
+  route target, wander count and sub-tile offset, plus the hour the
+  schedules last ran for (`people` and `people_hour`), so loading puts
+  everyone back exactly where they were, even mid-walk.
 
 Names are in the pointer table `$B6E8`, one per object slot.
 

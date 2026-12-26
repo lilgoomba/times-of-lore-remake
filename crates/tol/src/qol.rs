@@ -662,6 +662,38 @@ impl Game {
             clock: Some(self.combat.clock),
             journal_clues: self.journal_clues.clone(),
             journal_asked: self.journal_asked.clone(),
+            people: self
+                .people
+                .list
+                .iter()
+                .map(|p| {
+                    let t = p.target;
+                    vec![
+                        p.slot as i64,
+                        p.x,
+                        p.y,
+                        p.home.0,
+                        p.home.1,
+                        p.kind as i64,
+                        p.dir as i64,
+                        p.layer as i64,
+                        p.building as i64,
+                        p.gone as i64,
+                        p.frame as i64,
+                        p.state as i64,
+                        p.pc as i64,
+                        t.is_some() as i64,
+                        t.map_or(0, |t| t.x as i64),
+                        t.map_or(0, |t| t.y as i64),
+                        t.map_or(0, |t| t.layer as i64),
+                        t.map_or(0, |t| t.building as i64),
+                        p.steps as i64,
+                        p.sub.0 as i64,
+                        p.sub.1 as i64,
+                    ]
+                })
+                .collect(),
+            people_hour: self.people.hour,
         }
     }
 
@@ -747,8 +779,59 @@ impl Game {
         self.journal_asked = g.journal_asked.clone();
         self.map = None;
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
-        self.people_catch_up();
+        if !self.restore_people(g) {
+            // Older saves: start the schedules over and catch up.
+            self.people_catch_up();
+        }
         self.state.dialogue = None;
+    }
+
+    /// Puts every placed person back where the save left it, mid
+    /// schedule. Returns false for older saves without that data.
+    fn restore_people(&mut self, g: &SaveGame) -> bool {
+        if g.people.is_empty() {
+            return false;
+        }
+        let mut restored = 0;
+        for r in &g.people {
+            if r.len() != crate::save::PEOPLE_FIELDS {
+                continue;
+            }
+            let Some(p) = self
+                .people
+                .list
+                .iter_mut()
+                .find(|p| p.slot == r[0] as usize)
+            else {
+                continue;
+            };
+            p.x = r[1];
+            p.y = r[2];
+            p.home = (r[3], r[4]);
+            p.kind = r[5].clamp(0, 255) as u8;
+            p.dir = r[6].clamp(0, 3) as u8;
+            p.layer = r[7].clamp(-128, 127) as i16;
+            p.building = r[8].clamp(-32768, 32767) as i16;
+            p.gone = r[9] != 0 || g.gone.contains(&p.slot);
+            p.frame = r[10].clamp(0, 255) as u8;
+            p.state = r[11].clamp(-32768, 32767) as i16;
+            p.pc = r[12].max(0) as usize;
+            p.target = (r[13] != 0).then(|| tol_amiga::schedules::Point {
+                x: r[14].clamp(-32768, 32767) as i16,
+                y: r[15].clamp(-32768, 32767) as i16,
+                layer: r[16].clamp(-128, 127) as i8,
+                building: r[17].clamp(-128, 127) as i8,
+            });
+            p.steps = r[18].clamp(0, 255) as u8;
+            p.sub = (r[19].clamp(-128, 127) as i8, r[20].clamp(-128, 127) as i8);
+            restored += 1;
+        }
+        if restored == 0 {
+            return false;
+        }
+        self.people.hour = Some(g.people_hour.unwrap_or(self.combat.hour() as u8));
+        self.people_to_plot();
+        true
     }
 
     fn write_slot(&mut self, slot: Slot) -> Result<(), String> {

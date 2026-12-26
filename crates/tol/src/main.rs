@@ -7174,3 +7174,61 @@ mod death_flow_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod npc_save_tests {
+    use super::*;
+
+    fn load() -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        Some(g)
+    }
+
+    #[test]
+    fn npc_schedule_positions_survive_save_and_load_with_amiga_files() {
+        let Some(mut g) = load() else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        // Let the schedules run for a while so people are mid-route.
+        for _ in 0..3000 {
+            g.combat.set_health(combat::MAX_HEALTH);
+            g.tick(Input::default());
+        }
+        let before: Vec<_> = g.people.list.clone();
+        let hour = g.people.hour;
+        let snap = g.snapshot();
+        assert_eq!(snap.people.len(), before.len());
+        let text = snap.to_text();
+        assert!(text.contains("people = "));
+        let parsed = save::SaveGame::from_text(&text).unwrap();
+        assert_eq!(parsed.people, snap.people);
+
+        // Disturb everyone, then load.
+        for p in g.people.list.iter_mut() {
+            p.x += 5;
+            p.pc = 0;
+        }
+        g.restore(&parsed);
+        assert_eq!(g.people.list, before, "exact positions and schedule state");
+        assert_eq!(g.people.hour, hour);
+
+        // An old save without the new lines still loads, catching up.
+        let old: String = text
+            .lines()
+            .filter(|l| !l.starts_with("people"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let old = save::SaveGame::from_text(&old).unwrap();
+        assert!(old.people.is_empty() && old.people_hour.is_none());
+        g.restore(&old);
+        assert_eq!(g.people.list.len(), before.len());
+    }
+}

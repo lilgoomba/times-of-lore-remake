@@ -101,6 +101,15 @@ pub struct SaveGame {
     pub journal_clues: Vec<String>,
     /// Journal: keywords already asked about. Empty in older saves.
     pub journal_asked: Vec<String>,
+    /// Where each placed person is in its schedule: one entry per
+    /// person, `slot:x:y:home_x:home_y:kind:dir:layer:building:gone:
+    /// frame:state:pc:has_target:tx:ty:tlayer:tbuilding:steps:sub_x:sub_y`.
+    /// Empty in older saves, which start the schedules over and catch up
+    /// to the saved hour.
+    pub people: Vec<Vec<i64>>,
+    /// The hour the people's schedules were last run for. `None` in
+    /// older saves.
+    pub people_hour: Option<u8>,
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -167,6 +176,22 @@ impl SaveGame {
         if !self.flags.is_empty() {
             s += &format!("flags = {}\n", clean(&self.flags).join(";"));
         }
+        if !self.people.is_empty() {
+            let rows: Vec<String> = self
+                .people
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|n| n.to_string())
+                        .collect::<Vec<_>>()
+                        .join(":")
+                })
+                .collect();
+            s += &format!("people = {}\n", rows.join(";"));
+        }
+        if let Some(h) = self.people_hour {
+            s += &format!("people_hour = {h}\n");
+        }
         if !self.story.0.is_empty() || !self.story.1.is_empty() {
             s += &format!("story = {}\n", self.story.0);
             s += &format!("story_map = {}\n", self.story.1);
@@ -208,6 +233,20 @@ impl SaveGame {
                 "health" => g.health = num(k, v)?.clamp(0, 99) as i32,
                 "score" => g.score = num(k, v)?.clamp(0, 999_999) as u32,
                 "story" => g.story.0 = v.to_string(),
+                "people" => {
+                    g.people = v
+                        .split(';')
+                        .filter(|e| !e.trim().is_empty())
+                        .filter_map(|e| {
+                            let r: Vec<i64> = e
+                                .split(':')
+                                .filter_map(|n| n.trim().parse::<i64>().ok())
+                                .collect();
+                            (r.len() == PEOPLE_FIELDS).then_some(r)
+                        })
+                        .collect();
+                }
+                "people_hour" => g.people_hour = num(k, v).ok().map(|h| h.clamp(0, 15) as u8),
                 "story_map" => g.story.1 = v.to_string(),
                 "clock" => g.clock = Some(num(k, v)?.max(0) as u64),
                 "items" => {
@@ -285,6 +324,9 @@ impl SaveGame {
     }
 }
 
+/// Numbers stored for each person in a save's `people` line.
+pub const PEOPLE_FIELDS: usize = 21;
+
 /// Play time as h:mm.
 pub fn play_time(ticks: u64) -> String {
     let m = ticks / 50 / 60;
@@ -357,6 +399,8 @@ mod tests {
             clock: None,
             journal_clues: Vec::new(),
             journal_asked: Vec::new(),
+            people: Vec::new(),
+            people_hour: None,
         }
     }
 
