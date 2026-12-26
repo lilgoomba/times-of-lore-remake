@@ -113,14 +113,15 @@ Each step is checked against the Amiga original running in an emulator.
   and the icon bar; on by default in Classic, `amiga_frame = on | off`
   in `[video]`, Settings and `--set`; falls back to the plain Classic
   border if `TOL.PIC` is missing, and other views are unchanged
+- [x] **Amiga frame icon bar**: with the TOL.PIC frame on, the command menu uses the eight original icons along the bottom (Talk, Examine, Inventory, Take, Drop, Give, Use, game options), highlights the selected icon and names it on the parchment; Wait until night/day moves to the pause menu there. Other views keep the text menu
 - [x] *(legacy)* NES ROM parser, CHR decompressor, NES overworld decoder
 
 ## Next
 
-- [ ] **1. Story, details**: check every side quest against the emulator
+- [x] **1. Story, details**: the side quests (the woodsman's dagger, the bootmaker, the axe seller, Prior Kane's holy water, the ring and the green scroll) are checked end to end against the 68000 plot interpreter
 - [x] **3. Items, details**: sound effects, the Amiga samples (`g14a6`)
   played as `$10ECE` does ([docs/sound.md](docs/sound.md))
-- [ ] **4. Interiors**: doors outside placements (`$772C`)
+- [x] **4. Interiors**: doors outside placements (`$772C`): the eastern door leads to its dungeon, the western door needs the White Key, with the Amiga's own messages
 - [x] **Controller support** ([docs/controller.md](docs/controller.md)):
   every screen with a controller alone, rebinding in the game, hotplug
   (last used pad drives, auto-pause when unplugged), the community
@@ -131,7 +132,7 @@ Each step is checked against the Amiga original running in an emulator.
   pan, the current quest's location and a one-line objective, inside
   views of buildings and dungeons, and an optional explored-only reveal
   saved with the game
-- [ ] **6. Remastered extras**: CRT / scanline filters
+- [x] **6. Remastered extras**: CRT / scanline filters (`crt = off | scanlines | crt` in `[video]`, Settings and `--set`)
 
 ## Future ideas
 
@@ -144,9 +145,9 @@ Each step is checked against the Amiga original running in an emulator.
 - [x] **Improved health candle art**: 3D-shaded wax with melted drips and
   subsurface glow, antique brass saucer, animated layered flame with warm
   halo, and low-health / extinguished smoke states
-- [ ] **Nighttime torch and fireplace glow**: warm radial light pools
+- [x] **Nighttime torch and fireplace glow**: warm radial light pools
   around torches, fireplaces and town lamps at dusk and night
-- [ ] **Quest journal and clue log**: a pause-menu journal that records
+- [x] **Quest journal and clue log**: a pause-menu journal that records
   active objectives, NPC clues and unasked keywords
-- [ ] **GitHub release `v0.1.0-alpha.3`**: a tagged release with release
+- [x] **GitHub release `v0.1.0-alpha.3`**: a tagged release with release
   notes and the updated AppImage
