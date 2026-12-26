@@ -164,7 +164,8 @@ pub struct Settings {
     pub walk_ramp: bool,
     pub safe_towns: bool,
     /// Standing innkeepers and townsfolk whose sprite set has idle
-    /// frames play them (the Amiga leaves them on one frame).
+    /// frames play them (the Amiga leaves them on one frame). On in
+    /// both the Remastered and the Classic presets.
     pub idle_animations: bool,
     // [video]
     pub view: View,
@@ -311,7 +312,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { section: "game", key: "protect_townspeople", label: "Protect townsfolk", options: ON_OFF, help: "townspeople are hard to hit by accident (needs NPCs and combat)" },
     Entry { section: "game", key: "walk_ramp", label: "Walk ramp", options: ON_OFF, help: "start walking at half speed and pick up speed (NES); off: full speed at once (Amiga). Not with the boots" },
     Entry { section: "game", key: "safe_towns", label: "Safe towns", options: ON_OFF, help: "no monsters appear inside towns; off: they can, mostly at night (Amiga)" },
-    Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames; off: one frame, as on the Amiga" },
+    Entry { section: "game", key: "idle_animations", label: "Idle animations", options: ON_OFF, help: "standing innkeepers and townsfolk play their idle frames (on in Remastered and Classic); off: one frame, as on the Amiga" },
     Entry { section: "video", key: "view", label: "View", options: &["full", "wide", "2x", "wide2x", "classic"], help: "full 320x200, wide 16:9, 2x expanded (640x400 / 768x432), or Amiga window" },
     Entry { section: "video", key: "amiga_frame", label: "Amiga frame", options: ON_OFF, help: "Classic view: the original TOL.PIC screen frame, parchment and candle place (from your Amiga files)" },
     Entry { section: "video", key: "crt", label: "CRT filter", options: &["off", "scanlines", "crt"], help: "off: plain pixels; scanlines: dark lines between rows; crt: scanlines, slight warmth and vignette" },
@@ -383,7 +384,7 @@ impl Settings {
             protect_townspeople: false,
             walk_ramp: false,
             safe_towns: false,
-            idle_animations: false,
+            idle_animations: true,
             view: View::Classic,
             amiga_frame: true,
             map: false,

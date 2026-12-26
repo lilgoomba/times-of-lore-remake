@@ -204,7 +204,7 @@ tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--s
 the in-game Settings menu are saved there. `--classic` and `--set` apply to
 one run only.
 
-`idle_animations` (on in Remastered, off in `--classic`) lets standing
+`idle_animations` (on in Remastered and in `--classic`) lets standing
 innkeepers and some townsfolk play their idle frames; see
 [docs/npcs.md](docs/npcs.md#animation-code).
 

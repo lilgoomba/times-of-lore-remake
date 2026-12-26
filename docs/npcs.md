@@ -91,8 +91,8 @@ prisoners, castle guards of kind 27, and others) have nothing to play.
 Kinds 5 (2 frames), 16 (4), 18 (2), 22 (5: a candle flame) and 23 (6)
 have several frames but no person in the start table uses them.
 
-**Idle animations [tol]:** with `idle_animations = on` (the Remastered
-default; off in `--classic`, section `[game]`), a standing person
+**Idle animations [tol]:** with `idle_animations = on` (the default in
+Remastered and in `--classic`, section `[game]`), a standing person
 (state 2) of kind 1, 2 or 3 plays its idle frames, one frame every 8
 world updates (about half a second), each person starting at its own
 point in the cycle. The kinds with two frames per facing are left

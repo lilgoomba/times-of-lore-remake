@@ -4476,7 +4476,11 @@ mod idle_tests {
         let world = Overworld::load(&src).unwrap();
         let g = Game::new(world, &Args::default(), Settings::default());
         assert!(g.settings.idle_animations);
-        assert!(!Settings::classic().idle_animations);
+        assert!(Settings::classic().idle_animations);
+        assert!(Settings::default().with_classic_rules().idle_animations);
+        // The setting can still turn them off.
+        let (off, _) = Settings::parse("[game]\nidle_animations = off\n");
+        assert!(!off.idle_animations);
         let people = &g.people;
         let inns: Vec<_> = people
             .list
@@ -6795,5 +6799,237 @@ mod outdoor_door_tests {
                 .any(|m| m == "Using the White Key, you unlock the door."),
             "{m:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod wait_town_tests {
+    use super::*;
+
+    fn load(settings: Settings) -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        g.settings.fast_travel = settings::FastTravel::All;
+        Some(g)
+    }
+
+    fn monster(g: &Game, kind: u8, ty: u8) -> combat::Monster {
+        let (px, py) = g.player.tile();
+        combat::Monster {
+            x: px + 3,
+            y: py,
+            prev: (px + 3, py),
+            kind,
+            ty,
+            dir: combat::Dir::Down,
+            hp: 3,
+            frame: 0,
+            flash: 0,
+            dying: None,
+        }
+    }
+
+    fn message(g: &Game) -> Option<String> {
+        g.state.message.as_ref().map(|(m, _)| m.clone())
+    }
+
+    fn person_state(g: &Game, slot: usize) -> u8 {
+        g.plot
+            .as_ref()
+            .unwrap()
+            .m
+            .slot8(tol_amiga::story::adf::STATE, slot)
+    }
+
+    /// Put the player some tiles below placed person slot, facing it.
+    fn stand_below(g: &mut Game, slot: usize, back: i64) {
+        let i = g.people.by_slot(slot).unwrap();
+        let p = g.people.list[i];
+        if p.building < 0 {
+            g.state.inside = None;
+        } else {
+            let pl = g
+                .world
+                .placements
+                .list
+                .iter()
+                .position(|q| q.slot == p.building as usize)
+                .unwrap();
+            g.state.inside = Some(Inside {
+                placement: pl,
+                layer: (p.layer ^ 3) as usize,
+            });
+        }
+        g.state.dungeon = None;
+        g.player.x = (p.x + 1) * 8 + 4;
+        g.player.y = (p.y + 1 + back) * 8 + 4;
+        g.player.facing = Facing::Up;
+    }
+
+    /// Waiting in town works with the spawned daytime townsfolk (monster
+    /// type 9) and the placed guards and serfs around, in Remastered and
+    /// in Classic.
+    #[test]
+    fn waiting_in_town_ignores_peaceful_townsfolk_with_amiga_files() {
+        for classic in [false, true] {
+            let settings = if classic {
+                Settings::classic()
+            } else {
+                Settings::default()
+            };
+            for town in [
+                "eralan", "treela", "ganestor", "lankwell", "rhyder", "hampton",
+            ] {
+                let Some(mut g) = load(settings.clone()) else {
+                    eprintln!("TOL_AMIGA not set; skipped");
+                    return;
+                };
+                g.travel_to(town);
+                assert!(g.state.inside.is_none(), "{town}: outdoors in town");
+                for _ in 0..600 {
+                    g.tick(Input::default());
+                }
+                // Peaceful spawned townsfolk beside the player.
+                let m = monster(&g, 12, combat::TOWNSFOLK);
+                g.combat.monsters = [None; 8];
+                g.combat.monsters[0] = Some(m);
+                g.combat.crime = None;
+                assert!(!g.combat.night());
+                let hour = g.combat.hour();
+                g.state.message = None;
+                g.wait_until_change();
+                assert_ne!(g.combat.hour(), hour, "{town} classic {classic}: waits");
+                assert!(g.combat.night(), "{town} classic {classic}: night");
+                assert_eq!(
+                    message(&g).as_deref(),
+                    Some("You wait until nightfall."),
+                    "{town} classic {classic}"
+                );
+            }
+        }
+    }
+
+    /// Spawned townsfolk that turned hostile after a crime, a real
+    /// monster, and a placed person made hostile (a struck serf)
+    /// still refuse the wait.
+    #[test]
+    fn waiting_near_hostile_monsters_or_people_is_refused_with_amiga_files() {
+        for classic in [false, true] {
+            let settings = if classic {
+                Settings::classic()
+            } else {
+                Settings::default()
+            };
+            // Townsfolk after a crime.
+            let Some(mut g) = load(settings.clone()) else {
+                eprintln!("TOL_AMIGA not set; skipped");
+                return;
+            };
+            g.travel_to("eralan");
+            let m = monster(&g, 12, combat::TOWNSFOLK);
+            g.combat.monsters = [None; 8];
+            g.combat.monsters[0] = Some(m);
+            g.combat.crime = Some(g.player.tile());
+            let hour = g.combat.hour();
+            g.state.message = None;
+            g.wait_until_change();
+            assert_eq!(
+                g.combat.hour(),
+                hour,
+                "classic {classic}: hostile townsfolk"
+            );
+            assert_eq!(message(&g).as_deref(), Some("Not while enemies are near!"));
+
+            // A real monster (type 19).
+            let Some(mut g) = load(settings.clone()) else {
+                return;
+            };
+            g.travel_to("treela");
+            let m = monster(&g, 2, 19);
+            g.combat.monsters = [None; 8];
+            g.combat.monsters[0] = Some(m);
+            let hour = g.combat.hour();
+            g.state.message = None;
+            g.wait_until_change();
+            assert_eq!(g.combat.hour(), hour, "classic {classic}: monster");
+            assert_eq!(message(&g).as_deref(), Some("Not while enemies are near!"));
+
+            // A peaceful serf (slot 9) does not block waiting.
+            let Some(mut g) = load(settings.clone()) else {
+                return;
+            };
+            if !classic {
+                g.settings.protect_townspeople = false;
+            }
+            stand_below(&mut g, 9, 2);
+            g.combat.monsters = [None; 8];
+            assert_ne!(person_state(&g, 9), 1);
+            g.state.message = None;
+            g.wait_until_change();
+            assert_eq!(
+                message(&g).as_deref(),
+                Some("You wait until nightfall."),
+                "classic {classic}: a peaceful serf does not block waiting"
+            );
+
+            // A struck serf (slot 9) fights back and blocks waiting.
+            let Some(mut g) = load(settings.clone()) else {
+                return;
+            };
+            if !classic {
+                g.settings.protect_townspeople = false;
+            }
+            stand_below(&mut g, 9, 2);
+            g.combat.monsters = [None; 8];
+            g.attack();
+            assert_eq!(person_state(&g, 9), 1, "classic {classic}: the serf fights");
+            let hour = g.combat.hour();
+            g.state.message = None;
+            g.wait_until_change();
+            assert_eq!(g.combat.hour(), hour, "classic {classic}: hostile serf");
+            assert_eq!(message(&g).as_deref(), Some("Not while enemies are near!"));
+
+            // A struck prison guard (slot 33) fights and blocks waiting.
+            let Some(mut g) = load(settings.clone()) else {
+                return;
+            };
+            if !classic {
+                g.settings.protect_townspeople = false;
+            }
+            stand_below(&mut g, 33, 2);
+            g.combat.monsters = [None; 8];
+            g.attack();
+            assert_eq!(
+                person_state(&g, 33),
+                1,
+                "classic {classic}: the guard fights"
+            );
+            let hour = g.combat.hour();
+            g.state.message = None;
+            g.wait_until_change();
+            assert_eq!(g.combat.hour(), hour, "classic {classic}: hostile guard");
+            assert_eq!(message(&g).as_deref(), Some("Not while enemies are near!"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod idle_default_tests {
+    use super::*;
+
+    /// Idle animations are on in both presets and can still be turned off.
+    #[test]
+    fn idle_animations_are_on_in_remastered_and_classic() {
+        assert!(Settings::default().idle_animations);
+        assert!(Settings::classic().idle_animations);
+        assert!(Settings::default().with_classic_rules().idle_animations);
+        let (off, _) = Settings::parse("[game]\nidle_animations = off\n");
+        assert!(!off.idle_animations);
     }
 }

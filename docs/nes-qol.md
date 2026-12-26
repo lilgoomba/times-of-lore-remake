@@ -76,5 +76,5 @@ are and where the current quest leads. See [map.md](map.md).
 Not from the NES version: standing innkeepers (wiping a mug) and two
 kinds of townsfolk play the idle frames of their sprite sets, which the
 Amiga leaves unused while they stand. On by default; `idle_animations`
-(section `[game]`) turns it off, and `--classic` turns it off. See
+(section `[game]`) turns it off; it is on in `--classic` too. See
 [npcs.md](npcs.md#animation-code).

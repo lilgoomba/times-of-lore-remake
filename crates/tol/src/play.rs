@@ -257,7 +257,7 @@ impl Game {
     /// night (hour 13), updating hourly story events (such as the Ganestor
     /// spy) and catching up NPC schedules.
     pub(crate) fn wait_until_change(&mut self) {
-        if self.combat.count() > 0 || self.fighting_npc_on_screen() {
+        if self.hostile_monster_near() || self.fighting_npc_on_screen() {
             self.state.say("Not while enemies are near!");
             return;
         }
@@ -278,6 +278,16 @@ impl Game {
         } else {
             "You wait until daybreak."
         });
+    }
+
+    /// Whether a hostile monster is on the field. The daytime townsfolk
+    /// the spawner puts in the towns (monster type 9, spawn kind 12)
+    /// wander peacefully while there is no crime, so they do not count;
+    /// after a crime they chase the player and do.
+    fn hostile_monster_near(&self) -> bool {
+        self.combat.monsters.iter().flatten().any(|m| {
+            m.dying.is_none() && (m.ty != crate::combat::TOWNSFOLK || self.combat.crime.is_some())
+        })
     }
 
     /// Whether any hostile/fighting placed person is currently on screen.
