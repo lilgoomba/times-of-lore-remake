@@ -1,0 +1,1 @@
+This file makes the Times of Lore remake keep settings.ini and saves\ in this folder.

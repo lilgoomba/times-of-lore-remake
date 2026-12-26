@@ -1,5 +1,7 @@
 # Build, test, clippy and rustfmt on Linux, then build the Linux AppImage
-# and keep it as a workflow artifact.
+# and keep it as a workflow artifact. On Windows, build, test and clippy,
+# then build the portable Windows ZIP (packaging/windows) and keep it as a
+# workflow artifact too.
 #
 # No job has the original game files: the tests that need them (TOL_AMIGA
 # for the Amiga files; TOL_ROM for the NES research crate tol-rom) skip
@@ -75,3 +77,73 @@ jobs:
         with:
           name: appimage
           path: build/times-of-lore-remake-*-x86_64.AppImage
+
+  windows:
+    name: Windows (build, test, clippy, portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # SDL2 built from source by the sdl2 crate (cmake is on the runner).
+      # SDL 2.0's CMakeLists asks for a CMake older than CMake 4 accepts
+      # without this.
+      - name: Build
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: cargo build --workspace --all-targets --locked --features tol/bundled
+      - name: Test
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: cargo test --workspace --locked --features tol/bundled
+      - name: Clippy
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: cargo clippy --workspace --all-targets --locked --features tol/bundled,tol/windows-gui -- -D warnings
+      - name: Package the portable ZIP
+        shell: pwsh
+        run: packaging/windows/build-portable.ps1
+      - name: Smoke test the extracted ZIP from another folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x = Join-Path $env:RUNNER_TEMP 'unzipped'
+          Expand-Archive build/times-of-lore-remake-windows-portable-x86_64.zip $x
+          $dir = Join-Path $x 'times-of-lore-remake-windows-portable-x86_64'
+          $exe = Join-Path $dir 'tol.exe'
+          foreach ($f in 'tol.exe', 'portable.txt', 'README.txt', 'LICENSE.txt', 'README.md', 'ROADMAP.md', 'BUILD-INFO.txt', 'gamecontrollerdb.txt', 'gamecontrollerdb-LICENSE.txt') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
+          }
+          $bad = Get-ChildItem -Recurse -File $dir | Where-Object { $_.Extension -imatch '^\.(adf|adz|hdf|nes|fds|7z|lha|chr)$' -or $_.Name -imatch '^(AM-GAME|ALLDATA\.CRN|AMERICAN\.GRA|TOL\.PIC)$' }
+          if ($bad) { throw 'game data in the ZIP' }
+          $cwd = Join-Path $env:RUNNER_TEMP 'elsewhere'
+          New-Item -ItemType Directory $cwd | Out-Null
+          $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          $expected = ($metadata.packages | Where-Object name -eq 'tol').version
+          $v = Join-Path $cwd 'version.txt'
+          $p = Start-Process $exe -ArgumentList '--version' -WorkingDirectory $cwd -Wait -PassThru -RedirectStandardOutput $v
+          $got = (Get-Content -Raw $v).Trim()
+          Write-Host "version: $got"
+          if ($p.ExitCode -ne 0 -or $got -ne "tol $expected") { throw 'binary version mismatch' }
+          $info = Get-Content -Raw (Join-Path $dir 'BUILD-INFO.txt')
+          if ($info -notmatch [regex]::Escape($env:GITHUB_SHA)) { throw 'source commit mismatch' }
+          # Portable mode: the settings file is the one beside tol.exe, not in
+          # the current folder or a per-user folder.
+          $s = Join-Path $cwd 'settings.txt'
+          $p = Start-Process $exe -ArgumentList '--settings' -WorkingDirectory $cwd -Wait -PassThru -RedirectStandardOutput $s -RedirectStandardError (Join-Path $cwd 'err.txt')
+          $first = (Get-Content $s | Select-Object -First 1)
+          Write-Host "settings: $first"
+          if ($first -notmatch [regex]::Escape((Join-Path $dir 'settings.ini'))) { throw 'settings not kept beside the program' }
+          if ($first -match [regex]::Escape($cwd)) { throw 'looked in the current folder' }
+          # Without game files --info reports what is missing and exits 2.
+          $p = Start-Process $exe -ArgumentList '--info' -WorkingDirectory $cwd -Wait -PassThru -RedirectStandardError (Join-Path $cwd 'err2.txt') -RedirectStandardOutput (Join-Path $cwd 'out2.txt')
+          Get-Content (Join-Path $cwd 'out2.txt')
+          if ($p.ExitCode -ne 2) { throw "expected exit 2 without game files, got $($p.ExitCode)" }
+          if (Test-Path (Join-Path $cwd 'settings.ini')) { throw 'wrote settings into the current folder' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: times-of-lore-remake-windows-portable-x86_64
+          path: build/times-of-lore-remake-windows-portable-x86_64.zip
+          if-no-files-found: error

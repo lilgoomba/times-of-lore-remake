@@ -4,6 +4,10 @@
 //! The program contains no game data. It reads the user's Amiga disk
 //! image (ADF) or installed Amiga files (e.g. a WHDLoad folder).
 
+// The Windows portable build opens no console window, as in the Ultima
+// engines' portable builds. Other builds are unchanged.
+#![cfg_attr(all(windows, feature = "windows-gui"), windows_subsystem = "windows")]
+
 mod audio;
 mod combat;
 mod controls;
@@ -17,6 +21,7 @@ mod menu;
 mod npcs;
 mod pad;
 mod play;
+mod portable;
 mod qol;
 mod romfont;
 mod save;
@@ -80,6 +85,8 @@ OPTIONS:
     --config <file>       Settings file (default
                           ~/.config/times-of-lore-remake/settings.ini)
     --settings            Print the settings file path and contents, then exit
+    --portable            Portable mode (as with portable.txt beside the
+                          program): settings.ini and saves/ beside the program
     --song <name>         Play this Amiga song all the time (title,
                           story:1-8, ending:1-2)
     --pad <name>          With --screenshot: show the button prompts of this
@@ -132,6 +139,7 @@ struct Args {
     sets: Vec<(String, String)>,
     config: Option<PathBuf>,
     print_settings: bool,
+    portable: bool,
     song: Option<audio::Song>,
     /// `--pad NAME`: screenshots show the prompts of this controller.
     pad: Option<String>,
@@ -320,6 +328,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
                 )
             }
             "--settings" => a.print_settings = true,
+            "--portable" => a.portable = true,
             other => return Err(format!("unknown option {other:?}")),
         }
     }
@@ -2549,6 +2558,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    portable::init(args.portable);
     let settings_path = args.config.clone().or_else(settings::default_path);
     let mut settings = match &settings_path {
         Some(p) => {

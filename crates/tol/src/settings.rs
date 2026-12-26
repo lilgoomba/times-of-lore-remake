@@ -745,6 +745,11 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+    // Portable mode (portable.txt beside the program, or --portable):
+    // settings.ini and saves/ live in the program's own folder.
+    if let Some(root) = crate::portable::root() {
+        return Some(root.to_path_buf());
+    }
     let base = std::env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

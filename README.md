@@ -1,11 +1,11 @@
 # times-of-lore-remake
 
-**0.1.0-alpha.1: a walkable overworld prototype (`tol`).** An unofficial,
+**0.1.0-beta.1: the first beta (`tol`).** An unofficial,
 modern-convenience remake of *Times of Lore* built on the **Amiga
 version** (1988): its graphics, world, maps and game data. From the later
 NES version only the **quality-of-life improvements** are taken (see
-[docs/nes-qol.md](docs/nes-qol.md)). Written in Rust with SDL2; Linux
-(AppImage) comes first.
+[docs/nes-qol.md](docs/nes-qol.md)). Written in Rust with SDL2, for Linux
+(AppImage) and Windows (portable ZIP).
 
 This is an independent, unofficial project, not affiliated with or endorsed
 by Origin Systems, Electronic Arts, Toho, or the rights holders of *Times
@@ -35,7 +35,8 @@ player expects:
   `~/.local/share/times-of-lore-remake/` as `map.png` / `map.jpg` (a
   picture of your own is preferred to the WHDLoad one), or give with
   `--map-image`. It is not distributed with the remake.
-- **Widescreen** (later).
+- **Wider views**: a 16:9 wide view, and optional 2x expanded views
+  (`2x`, `wide2x`).
 
 See [ROADMAP.md](ROADMAP.md) for the plan and
 [docs/amiga-notes.md](docs/amiga-notes.md) for the Amiga file formats.
@@ -117,6 +118,25 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
   Paula plays them, for footsteps, swings, hits, deaths, throws, pickups, doors,
   stairs, the menu and the victory; volume is `sfx_volume` in the
   settings menu. See [docs/sound.md](docs/sound.md).
+- **Classic Amiga presentation**: the optional `TOL.PIC` screen frame
+  (on by default in `--classic`) with the health candle on its holder and
+  the parchment messages; with the frame on, the command menu uses the
+  eight original icons along the bottom, pointed at by the original Amiga
+  hand pointer. Combat shows the Amiga hit star in place of the struck
+  creature, monster missiles use the Amiga item icons, and after "You
+  collapse, dead." the death screen waits for Load game, as on the Amiga.
+- **Day and night**: outdoor lighting follows the Amiga day clock, lit
+  fires and torches cast warm light pools at dusk and night, and idle
+  animations play in both Remastered and Classic.
+- **Journal and conversation log**: the pause menu has a Journal (current
+  objective, clues heard, keywords asked and not yet asked) and a
+  scrollable Conversation log of past dialogue; both are saved.
+- **Video options**: integer scaling, fullscreen, the full, 16:9, `2x` and
+  `wide2x` views, smoothing (`sharp` / `smooth`) and CRT-style filters
+  (`crt = off | scanlines | crt`).
+- **Mouse and controller**: hover and click the Classic icon bar, menus,
+  lists and the world map; every screen also works with a controller
+  alone.
 
 **Legacy / reference only:** the `tol-rom` crate and `tolview`'s NES mode
 (NES ROM parser, CHR decompressor, NES overworld decoder, see
@@ -124,11 +144,19 @@ See [ROADMAP.md](ROADMAP.md) for the plan and
 direction. They are kept as reference tooling for developers; the game
 (`tol`) and the AppImage never use a NES ROM.
 
-## Running
+## Download and play
 
-Get the Linux x86-64 AppImage from the
-[Actions artifacts](https://github.com/lilgoomba/times-of-lore-remake/actions)
-(or build it, see below), make it executable and run it with your files:
+Get the latest release from the
+[Releases page](https://github.com/lilgoomba/times-of-lore-remake/releases)
+(or the builds of each commit from the
+[Actions artifacts](https://github.com/lilgoomba/times-of-lore-remake/actions)).
+You need your own legally obtained Amiga game files: the disk image
+(`.adf`) or an installed copy such as a WHDLoad folder. **No game files
+are included in any download.**
+
+### Linux (x86-64 AppImage)
+
+Make it executable and run it with your files:
 
 ```sh
 chmod +x times-of-lore-remake-*.AppImage
@@ -146,7 +174,27 @@ sound effects and the music all come from them.
 
 Linux requires x86-64 and glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
 SDL2 is bundled. If FUSE is unavailable, run with
-`--appimage-extract-and-run`.
+`--appimage-extract-and-run`. Settings and saves use the per-user folders
+listed under "`tol` keys and options" below.
+
+### Windows (x86-64 portable ZIP)
+
+1. Extract `times-of-lore-remake-<version>-windows-x86_64.zip` anywhere you
+   can write to (Desktop, Documents, a USB stick). Do not run it from
+   inside the ZIP, and avoid `C:\Program Files`.
+2. Copy your own Amiga files into the extracted folder: the `.adf`, or a
+   WHDLoad folder (a subfolder is fine). You can also pass
+   `--amiga "C:\path\to\your files"` or set `TOL_AMIGA`.
+3. Double-click `tol.exe`.
+
+SDL2 is linked into `tol.exe`, so no DLL needs installing. `portable.txt`
+keeps `settings.ini` and `saves\` in the extracted folder, so moving or
+backing up the whole folder moves your game; delete `portable.txt` to use
+the normal per-user folders instead. The community controller mappings
+(`gamecontrollerdb.txt`) are included and loaded from the program folder.
+The program is not code-signed, so Windows may warn about an unknown
+publisher: choose "More info" and "Run anyway" if you trust the download.
+`README.txt` in the ZIP has the same steps.
 
 ### `tol` keys and options
 
@@ -202,13 +250,16 @@ tol [--amiga ADF|FOLDER] [--pos X,Y] [--character 0-2] [--scale N] [--free] [--s
 **Settings** live in `~/.config/times-of-lore-remake/settings.ini`
 (created on first start, commented; `tol --settings` prints it). Changes in
 the in-game Settings menu are saved there. `--classic` and `--set` apply to
-one run only.
+one run only. In portable mode (`portable.txt` beside the program, as in
+the Windows portable ZIP, or `--portable`) the settings are `settings.ini`
+beside the program.
 
 `idle_animations` (on in Remastered and in `--classic`) lets standing
 innkeepers and some townsfolk play their idle frames; see
 [docs/npcs.md](docs/npcs.md#animation-code).
 
-**Saved games** live in `~/.local/share/times-of-lore-remake/saves/`:
+**Saved games** live in `~/.local/share/times-of-lore-remake/saves/`
+(in portable mode, `saves\` beside the program):
 `slot-1.sav` … `slot-8.sav`, `quick.sav`, and `inn.sav`, written when you
 take lodging at an inn (talk in an inn). With `save_anywhere = off` (the
 Amiga rule) only the inn saves, and F9 / "Load game" go back to it.
@@ -283,6 +334,11 @@ cargo test --workspace --locked              # no game files needed
 TOL_AMIGA=/path/to/disk.adf cargo test --workspace   # plus Amiga data checks
 TOL_ROM="/path/to/Times of Lore (USA).nes" cargo test --workspace  # legacy NES tooling checks
 ```
+
+On Windows, build with the MSVC toolchain and cmake, with SDL2 built from
+source: `cargo build --release --locked -p tol --features tol/bundled`.
+The portable ZIP is made on Windows by `packaging/windows/build-portable.ps1`
+(CI builds it on every push).
 
 Build the AppImage (downloads linuxdeploy if needed):
 

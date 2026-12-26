@@ -155,6 +155,12 @@ Each step is checked against the Amiga original running in an emulator.
 - [x] **Authentic hit star and death timing**: the hit star replaces the creature, with the Amiga frame timings
 - [x] **Authentic death screen**: after "You collapse, dead." the game waits for Load game instead of restarting
 - [x] **Saved NPC schedule positions**: saves keep each person's exact schedule spot; older saves still catch up
-- [x] **Version matches the release tag**: `--version` reports `0.1.0-alpha.3`
+- [x] **Version matches the release tag**: `--version` reports the release version (now `0.1.0-beta.1`)
 - [x] **Mouse support**: hover and click the Classic icon bar, menus, lists and the world map
 - [x] **Conversation log**: a scrollable pause-menu log of past dialogue, saved with the game
+- [x] **Portable Windows build**: a Windows x86-64 ZIP built like the
+  Ultima engines' portable builds (SDL2 linked in, `portable.txt` keeps
+  `settings.ini` and `saves\` beside `tol.exe`, controller mappings
+  included, no game data), built and smoke-tested by CI
+- [x] **Beta `v0.1.0-beta.1`**: version, README and roadmap updated for the
+  beta; release with the Linux AppImage and the Windows portable ZIP
