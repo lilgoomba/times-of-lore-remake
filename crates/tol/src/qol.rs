@@ -39,6 +39,7 @@ pub fn parse_page(s: &str) -> Result<Page, String> {
         "title" => Page::Title,
         "newgame" => Page::NewGame,
         "controller" | "gamepad" => Page::Gamepad,
+        "journal" => Page::Journal,
         _ => {
             return Err(format!(
                 "unknown menu {s:?} (command, pause, save, load, travel, settings, controller, inn, title, newgame)"
@@ -204,6 +205,10 @@ impl Game {
                             .help("teleport to a main location"),
                     );
                 }
+                items.push(
+                    Item::new("Journal", Action::Open(Page::Journal))
+                        .help("quest objective, clues heard and keywords"),
+                );
                 items.push(Item::new("Settings", Action::Open(Page::Settings)));
                 items.push(
                     Item::new("Quit to main menu", Action::ToTitle)
@@ -315,6 +320,7 @@ impl Game {
             Page::Reply(slot) => self.reply_items(slot),
             Page::Title | Page::NewGame => self.title_items(page),
             Page::Gamepad => self.gamepad_items(),
+            Page::Journal => ("Journal".into(), self.journal_items()),
         }
     }
 
@@ -501,6 +507,58 @@ impl Game {
         self.state.dialogue = None;
     }
 
+    /// Remember a line heard in conversation for the journal.
+    pub(crate) fn note_clue(&mut self, line: &str) {
+        let line = line.trim();
+        if line.is_empty() || line.ends_with(": ...") {
+            return;
+        }
+        if self.journal_clues.iter().any(|c| c == line) {
+            return;
+        }
+        self.journal_clues.push(line.to_string());
+        const MAX: usize = 40;
+        if self.journal_clues.len() > MAX {
+            let drop = self.journal_clues.len() - MAX;
+            self.journal_clues.drain(..drop);
+        }
+    }
+
+    fn journal_items(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        items.push(Item::new("Objective", Action::Close).enabled(false));
+        items.push(Item::new(self.objective().text, Action::Close));
+        items.push(Item::new("Clues heard", Action::Close).enabled(false));
+        if self.journal_clues.is_empty() {
+            items.push(Item::new("(none yet)", Action::Close).enabled(false));
+        } else {
+            for c in &self.journal_clues {
+                items.push(Item::new(c.clone(), Action::Close));
+            }
+        }
+        items.push(Item::new("Keywords not yet asked", Action::Close).enabled(false));
+        if self.people.keywords.is_empty() {
+            items.push(Item::new("(none)", Action::Close).enabled(false));
+        } else {
+            for k in &self.people.keywords {
+                items.push(Item::new(k.clone(), Action::Close));
+            }
+        }
+        let asked: Vec<&String> = self
+            .journal_asked
+            .iter()
+            .filter(|k| !self.people.keywords.contains(k))
+            .collect();
+        if !asked.is_empty() {
+            items.push(Item::new("Keywords already asked", Action::Close).enabled(false));
+            for k in asked {
+                items.push(Item::new(k.clone(), Action::Close));
+            }
+        }
+        items.push(Item::new("Back", Action::Close));
+        items
+    }
+
     pub(crate) fn snapshot(&self) -> SaveGame {
         let p = self.player;
         SaveGame {
@@ -552,6 +610,8 @@ impl Game {
             explored: self.explored.to_hex(),
             prince: self.prince_visited,
             clock: Some(self.combat.clock),
+            journal_clues: self.journal_clues.clone(),
+            journal_asked: self.journal_asked.clone(),
         }
     }
 
@@ -633,6 +693,8 @@ impl Game {
         self.items.remove_unnamed();
         self.explored = crate::map::Explored::from_hex(&g.explored);
         self.prince_visited = g.prince;
+        self.journal_clues = g.journal_clues.clone();
+        self.journal_asked = g.journal_asked.clone();
         self.map = None;
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
         self.people_catch_up();

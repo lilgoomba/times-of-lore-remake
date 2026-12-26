@@ -810,6 +810,10 @@ pub(crate) struct Game {
     pub(crate) explored: map::Explored,
     /// The Prince has been spoken to (the map's quest marker).
     pub(crate) prince_visited: bool,
+    /// Lines heard in conversation and news, oldest first (the journal).
+    pub(crate) journal_clues: Vec<String>,
+    /// Keywords that have been asked about, in the order asked.
+    pub(crate) journal_asked: Vec<String>,
     /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
     pub(crate) hunger: i32,
     /// Sound effects to play (`audio::sfx`), taken by the main loop.
@@ -923,6 +927,8 @@ impl Game {
             map_check: false,
             explored: map::Explored::default(),
             prince_visited: false,
+            journal_clues: Vec::new(),
+            journal_asked: Vec::new(),
             scroll_travel: false,
             autofight: args.autofight,
             quit: false,

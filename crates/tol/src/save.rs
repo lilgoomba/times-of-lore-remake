@@ -96,6 +96,11 @@ pub struct SaveGame {
     /// The day clock (ticks since hour 6); `None` in older saves, which
     /// kept the hour only in the story memory.
     pub clock: Option<u64>,
+    /// Journal: lines heard in conversation, oldest first. Empty in
+    /// older saves.
+    pub journal_clues: Vec<String>,
+    /// Journal: keywords already asked about. Empty in older saves.
+    pub journal_asked: Vec<String>,
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -145,6 +150,20 @@ impl SaveGame {
             v.iter().map(|k| k.replace([';', '\n'], " ")).collect()
         };
         s += &format!("keywords = {}\n", clean(&self.keywords).join(";"));
+        if !self.journal_clues.is_empty() {
+            s += &format!(
+                "journal = {}
+",
+                clean(&self.journal_clues).join(";")
+            );
+        }
+        if !self.journal_asked.is_empty() {
+            s += &format!(
+                "journal_asked = {}
+",
+                clean(&self.journal_asked).join(";")
+            );
+        }
         if !self.flags.is_empty() {
             s += &format!("flags = {}\n", clean(&self.flags).join(";"));
         }
@@ -232,6 +251,19 @@ impl SaveGame {
                         .filter(|e| !e.trim().is_empty())
                         .map(|e| num(k, e.trim()).map(|n| n.max(0) as usize))
                         .collect::<Result<_, _>>()?
+                }
+                "journal" | "journal_asked" => {
+                    let l: Vec<String> = v
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if k == "journal" {
+                        g.journal_clues = l;
+                    } else {
+                        g.journal_asked = l;
+                    }
                 }
                 "keywords" | "flags" => {
                     let l: Vec<String> = v
@@ -323,7 +355,22 @@ mod tests {
             explored: "0003".into(),
             prince: true,
             clock: None,
+            journal_clues: Vec::new(),
+            journal_asked: Vec::new(),
         }
+    }
+
+    #[test]
+    fn journal_round_trip_and_old_saves() {
+        let mut g = sample();
+        g.journal_clues = vec!["Prior: seek the Urn".into(), "Innkeeper: a rumour".into()];
+        g.journal_asked = vec!["High King".into()];
+        let back = SaveGame::from_text(&g.to_text()).unwrap();
+        assert_eq!(back.journal_clues, g.journal_clues);
+        assert_eq!(back.journal_asked, g.journal_asked);
+        let old = SaveGame::from_text("tol-save 1\nx = 10\ny = 20\nkeywords = Topic A\n").unwrap();
+        assert!(old.journal_clues.is_empty() && old.journal_asked.is_empty());
+        assert_eq!(old.keywords, ["Topic A"]);
     }
 
     #[test]

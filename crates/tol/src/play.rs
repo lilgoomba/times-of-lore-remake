@@ -59,6 +59,7 @@ impl Game {
     /// A conversation line, shown in the dialogue box.
     pub(crate) fn speak(&mut self, who: &str, text: &str) {
         let t = format!("{who}: {text}");
+        self.note_clue(&t);
         let ticks = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
         self.state.dialogue = Some((t, ticks));
     }
@@ -657,6 +658,11 @@ impl Game {
             }
             Say::Ask(i) => {
                 let k = self.people.topics(self.mem(), slot).get(i).cloned();
+                if let Some(k) = &k {
+                    if !self.journal_asked.iter().any(|a| a == k) {
+                        self.journal_asked.push(k.clone());
+                    }
+                }
                 if let Some((t, a)) = k.and_then(|k| self.converse(|p, m| p.ask(m, slot, &k))) {
                     self.speak(&who, &t);
                     self.menu.close();

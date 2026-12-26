@@ -105,6 +105,8 @@ impl Game {
         self.visited.clear();
         self.explored = crate::map::Explored::default();
         self.prince_visited = false;
+        self.journal_clues.clear();
+        self.journal_asked.clear();
         self.map = None;
         self.play_ticks = 0;
         self.hunger = crate::HUNGER_START;

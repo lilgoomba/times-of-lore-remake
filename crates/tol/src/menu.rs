@@ -32,6 +32,8 @@ pub enum Page {
     NewGame,
     /// Settings > Controller: rebind the buttons, dead zone, rumble.
     Gamepad,
+    /// Pause menu: the quest journal and clue log.
+    Journal,
 }
 
 /// What a [`Page::Pick`] list is for.

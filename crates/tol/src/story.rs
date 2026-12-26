@@ -1084,6 +1084,58 @@ mod tests {
     /// code: the woodsman's dagger, the bootmaker, the axe seller, Prior
     /// Kane's holy water, the ring bearer and the green scroll.
     #[test]
+    fn journal_records_talk_with_amiga_files() {
+        use crate::menu::Pick;
+        use crate::world::{Inside, Overworld};
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(std::path::Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(
+            world,
+            &crate::Args::default(),
+            crate::settings::Settings::default(),
+        );
+        g.saves = None;
+        g.settings_path = None;
+        let slot = 8;
+        let i = g.people.by_slot(slot).expect("Prior placed");
+        let p = g.people.list[i];
+        g.player.x = (p.x + 1) * 8 + 4;
+        g.player.y = (p.y + 4) * 8 + 4;
+        g.state.dungeon = None;
+        if p.building >= 0 {
+            let k = g
+                .world
+                .placements
+                .list
+                .iter()
+                .position(|q| q.slot as i16 == p.building)
+                .expect("building");
+            g.state.inside = Some(Inside {
+                placement: k,
+                layer: p.layer.max(0) as usize,
+            });
+        }
+        g.do_pick(Pick::Talk, slot);
+        assert!(
+            !g.journal_clues.is_empty(),
+            "talking to the Prior records a clue: {:?}",
+            g.journal_clues
+        );
+        let snap = g.snapshot();
+        assert_eq!(snap.journal_clues, g.journal_clues);
+        let text = snap.to_text();
+        let back = crate::save::SaveGame::from_text(&text).unwrap();
+        g.journal_clues.clear();
+        g.restore(&back);
+        assert_eq!(g.journal_clues, back.journal_clues);
+        assert!(!g.journal_clues.is_empty());
+    }
+
+    #[test]
     fn side_quests_with_amiga_files() {
         use crate::menu::{Page, Pick, Say};
         use crate::world::{Inside, Overworld};
