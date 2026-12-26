@@ -151,3 +151,10 @@ Each step is checked against the Amiga original running in an emulator.
   active objectives, NPC clues and unasked keywords
 - [x] **GitHub release `v0.1.0-alpha.3`**: a tagged release with release
   notes and the updated AppImage
+- [x] **Original missile item sprites**: monster missiles use the Amiga item icons decoded at runtime
+- [x] **Authentic hit star and death timing**: the hit star replaces the creature, with the Amiga frame timings
+- [x] **Authentic death screen**: after "You collapse, dead." the game waits for Load game instead of restarting
+- [x] **Saved NPC schedule positions**: saves keep each person's exact schedule spot; older saves still catch up
+- [x] **Version matches the release tag**: `--version` reports `0.1.0-alpha.3`
+- [x] **Mouse support**: hover and click the Classic icon bar, menus, lists and the world map
+- [x] **Conversation log**: a scrollable pause-menu log of past dialogue, saved with the game
