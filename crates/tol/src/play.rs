@@ -803,6 +803,12 @@ impl Game {
                 }
             }
             "wait_time" => self.wait_until_change(),
+            // Testing menus: move the cursor to entry n.
+            "sel" => {
+                if let Some(top) = self.menu.stack.last_mut() {
+                    top.sel = n.min(top.items.len().saturating_sub(1));
+                }
+            }
             // For screenshots of the victory pictures.
             "ending" => self.start_ending(),
             "next" if self.ending.is_some() => self.ending_next(),

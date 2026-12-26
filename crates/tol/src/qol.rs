@@ -123,6 +123,26 @@ impl Game {
     fn page_items(&self, page: Page) -> (String, Vec<Item>) {
         let s = &self.settings;
         match page {
+            Page::Command if self.icon_bar_menu() => {
+                // The original icon bar, left to right: Talk, Examine,
+                // Inventory, Take, Drop, Give, Use, game options (disk).
+                let talk = if self.innkeeper_near().is_some() {
+                    "Talk to the innkeeper"
+                } else {
+                    "Talk"
+                };
+                let items = vec![
+                    Item::new(talk, Action::Command("talk")),
+                    Item::new("Examine", Action::Command("examine")),
+                    Item::new("Inventory", Action::Command("inventory")),
+                    Item::new("Take", Action::Command("take")),
+                    Item::new("Drop", Action::Command("drop")),
+                    Item::new("Give", Action::Command("give")),
+                    Item::new("Use", Action::Command("use")),
+                    Item::new("Game options", Action::Open(Page::Pause)),
+                ];
+                ("Command".into(), items)
+            }
             Page::Command => {
                 let talk = if self.innkeeper_near().is_some() {
                     "Talk to the innkeeper"
@@ -165,6 +185,19 @@ impl Game {
                     Item::new("Load game", Action::Open(Page::Load))
                         .help("go back to a saved game"),
                 );
+                if self.icon_bar_menu() && (s.save_anywhere || s.fast_travel != FastTravel::Off) {
+                    // The icon bar has only the eight original icons, so
+                    // the Remastered wait is offered here instead.
+                    let wait_label = if self.combat.night() {
+                        "Wait until day"
+                    } else {
+                        "Wait until night"
+                    };
+                    items.push(
+                        Item::new(wait_label, Action::Command("wait"))
+                            .help("pass time until nightfall or daybreak"),
+                    );
+                }
                 if s.fast_travel != FastTravel::Off {
                     items.push(
                         Item::new("Fast travel", Action::Open(Page::Travel))
@@ -285,12 +318,32 @@ impl Game {
         }
     }
 
+    /// Whether the command menu is the original icon bar along the
+    /// bottom of the TOL.PIC frame (Classic view with the frame on).
+    pub(crate) fn icon_bar_menu(&self) -> bool {
+        self.settings.amiga_frame
+            && self.settings.view == settings::View::Classic
+            && self.world.screen_frame.is_some()
+    }
+
     /// A key press while the menu is open.
     pub(crate) fn menu_nav(&mut self, n: Nav) {
         if self.intro.is_some() {
             self.intro_nav(n);
             return;
         }
+        // On the icon bar Left/Right (and the shoulders) walk along the
+        // icons, like Up/Down.
+        let n = if self.icon_bar_menu() && self.menu.top().is_some_and(|t| t.page == Page::Command)
+        {
+            match n {
+                Nav::Left => Nav::Up,
+                Nav::Right => Nav::Down,
+                n => n,
+            }
+        } else {
+            n
+        };
         match self.menu.nav(n) {
             Outcome::Act(a, dir) => self.act(a, dir),
             Outcome::None | Outcome::Closed => {}

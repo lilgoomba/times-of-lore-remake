@@ -1512,7 +1512,11 @@ impl Game {
             // Dialogue and menus stay inside the play window.
             let rows = self.menu.top().map(|s| s.items.len());
             self.draw_dialogue(&mut sub, rows);
-            self.menu.draw(&mut sub);
+            // The command menu is the icon bar along the bottom of the
+            // frame, not a box over the play window.
+            if !self.icon_bar_command_open() {
+                self.menu.draw(&mut sub);
+            }
             for y in 0..vh {
                 let s = y * vw * 3;
                 let d = ((Self::FRAME_VIEW.1 + y) * f.w + Self::FRAME_VIEW.0) * 3;
@@ -1538,6 +1542,9 @@ impl Game {
         }
         self.draw_hud(f);
         self.draw_compass(f);
+        if framed && self.icon_bar_command_open() {
+            self.draw_icon_bar_cursor(f);
+        }
         if !framed {
             self.menu.draw(f);
         }
@@ -1731,6 +1738,57 @@ impl Game {
         }
     }
 
+    /// Whether the command menu is open on the `TOL.PIC` icon bar.
+    fn icon_bar_command_open(&self) -> bool {
+        self.icon_bar_menu()
+            && self
+                .menu
+                .top()
+                .is_some_and(|t| t.page == menu::Page::Command)
+    }
+
+    /// The eight icons along the bottom of `TOL.PIC`, left to right:
+    /// Talk (mouth), Examine (eye), Inventory (bag), Take (hand up),
+    /// Drop (hand down), Give (outstretched hand), Use (hand holding an
+    /// item) and game options (floppy disk). The Amiga puts its cursor at
+    /// x = icon * 36 + 30, y 176; each box is the icon's own pixels plus
+    /// a margin, (x0, y0, x1, y1).
+    const FRAME_ICONS: [(usize, usize, usize, usize); 8] = [
+        (17, 178, 45, 192),
+        (54, 176, 82, 192),
+        (87, 174, 116, 193),
+        (120, 175, 152, 196),
+        (155, 175, 189, 196),
+        (190, 174, 231, 195),
+        (234, 173, 264, 196),
+        (272, 173, 296, 197),
+    ];
+
+    /// Highlights the selected icon of the `TOL.PIC` icon bar with a
+    /// bright golden frame.
+    fn draw_icon_bar_cursor(&self, f: &mut Frame) {
+        let Some(top) = self.menu.top() else {
+            return;
+        };
+        let Some(&(x0, y0, x1, y1)) = Self::FRAME_ICONS.get(top.sel) else {
+            return;
+        };
+        const GOLD: [u8; 3] = [255, 220, 80];
+        const BRIGHT: [u8; 3] = [255, 250, 200];
+        for x in x0..=x1 {
+            f.put(x, y0, GOLD);
+            f.put(x, y1, GOLD);
+        }
+        for y in y0..=y1 {
+            f.put(x0, y, GOLD);
+            f.put(x1, y, GOLD);
+        }
+        // Bright corner marks make the frame read as a cursor.
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            f.put(x, y, BRIGHT);
+        }
+    }
+
     /// The Classic view inside the `TOL.PIC` frame: the health candle
     /// stands on the frame's candle holder at the right (the Amiga draws
     /// it at x 272, y 30, `$8B92`), and the status line and messages are
@@ -1756,6 +1814,14 @@ impl Game {
             &status,
             INK,
         );
+        if self.icon_bar_command_open() {
+            // The chosen icon's command, written on the parchment.
+            if let Some(i) = self.menu.top().and_then(|t| t.items.get(t.sel)) {
+                let label = fit_words(&i.label, ROOM);
+                f.text(156usize.saturating_sub(width(&label) / 2), 140, &label, INK);
+            }
+            return;
+        }
         if let Some((m, _)) = &self.state.message {
             let lines = play::wrap(m, ROOM);
             for (k, l) in lines.iter().take(3).enumerate() {
@@ -2370,6 +2436,10 @@ fn main() -> ExitCode {
                         g.open_menu(Page::Pause);
                         g.open_menu(p);
                     }
+                }
+                // sel:N moves the menu cursor after the menu is open.
+                for a in args.actions.iter().filter(|a| a.starts_with("sel:")) {
+                    g.run_action(a);
                 }
                 let (w, h) = g.frame_size();
                 let mut f = Frame::new(w, h);
@@ -6254,6 +6324,102 @@ mod crime_frame_tests {
             g.tick(Input::default());
         }
         assert!((61..64).all(|s| alive(&g, s) == 0));
+    }
+
+    #[test]
+    fn icon_bar_command_menu_with_amiga_files() {
+        let Some(mut g) = load(Settings::classic()) else {
+            return;
+        };
+        assert!(g.icon_bar_menu());
+        g.open_menu(Page::Command);
+        let labels: Vec<String> = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Talk",
+                "Examine",
+                "Inventory",
+                "Take",
+                "Drop",
+                "Give",
+                "Use",
+                "Game options"
+            ]
+        );
+        // Left/Right walk along the icons.
+        g.menu_nav(Nav::Right);
+        assert_eq!(g.menu.top().unwrap().sel, 1);
+        g.menu_nav(Nav::Left);
+        g.menu_nav(Nav::Left);
+        assert_eq!(g.menu.top().unwrap().sel, 7, "wraps to the disk");
+        let mut f = Frame::new(320, 200);
+        g.draw(&mut f);
+        let pic = g.world.screen_frame.clone().unwrap();
+        let (x0, y0, _, _) = Game::FRAME_ICONS[7];
+        let i = (y0 * 320 + x0) * 3;
+        assert_ne!(f.px[i..i + 3], pic.px[i..i + 3], "disk icon highlighted");
+        let (x0, y0, _, _) = Game::FRAME_ICONS[0];
+        let i = (y0 * 320 + x0) * 3;
+        assert_eq!(
+            f.px[i..i + 3],
+            pic.px[i..i + 3],
+            "mouth icon not highlighted"
+        );
+        // The disk opens the game options.
+        g.menu_nav(Nav::Confirm);
+        assert_eq!(g.menu.top().unwrap().page, Page::Pause);
+        g.menu.close();
+
+        // Remastered with the frame on: Wait is offered in the pause menu.
+        let s = Settings {
+            amiga_frame: true,
+            view: settings::View::Classic,
+            ..Settings::default()
+        };
+        let Some(mut g) = load(s) else {
+            return;
+        };
+        g.open_menu(Page::Pause);
+        assert!(g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| i.label.starts_with("Wait until")));
+        g.menu.close();
+
+        // Frame off: the text command menu, unchanged.
+        let mut s = Settings::classic();
+        s.amiga_frame = false;
+        let Some(mut g) = load(s) else {
+            return;
+        };
+        assert!(!g.icon_bar_menu());
+        g.open_menu(Page::Command);
+        let labels: Vec<String> = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(labels[3], "Drop");
+        g.menu_nav(Nav::Right);
+        assert_eq!(
+            g.menu.top().unwrap().sel,
+            0,
+            "Right does not move the text menu"
+        );
     }
 
     #[test]
