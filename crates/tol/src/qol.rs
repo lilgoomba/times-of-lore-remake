@@ -95,6 +95,13 @@ impl Game {
     }
 
     pub(crate) fn open_menu(&mut self, page: Page) {
+        // Dead: the Amiga locks the icon bar on game options, so every
+        // menu key opens the death choices.
+        let page = if self.combat.dead.is_some() && matches!(page, Page::Pause | Page::Command) {
+            Page::Death
+        } else {
+            page
+        };
         if self.ending.is_some() && matches!(page, Page::Pause | Page::Command) {
             self.ending_next();
             return;
@@ -321,6 +328,7 @@ impl Game {
             Page::Title | Page::NewGame => self.title_items(page),
             Page::Gamepad => self.gamepad_items(),
             Page::Journal => ("Journal".into(), self.journal_items()),
+            Page::Death => ("You collapse, dead.".into(), self.death_items()),
         }
     }
 
@@ -400,7 +408,15 @@ impl Game {
             Action::Continue => self.continue_game(),
             Action::NewGame(c) => self.new_game(c),
             Action::Intro => self.start_intro(),
-            Action::ToTitle => self.show_title(),
+            Action::ToTitle => {
+                self.combat.dead = None;
+                self.show_title();
+            }
+            Action::DeathScore => {
+                self.state
+                    .say(format!("Your score is {} points.", self.combat.score));
+            }
+            Action::DeathLoad => self.death_load(),
             Action::Rebind(key) => self.start_rebind(key),
             Action::ResetPad => self.reset_pad(),
         }
@@ -557,6 +573,40 @@ impl Game {
         }
         items.push(Item::new("Back", Action::Close));
         items
+    }
+
+    /// The choices after death. The Amiga locks its icon bar on game
+    /// options, whose list is "score", "load game", "pause game"
+    /// (`$DBAB`); only a successful load ends the death loop (`$AA8E`
+    /// sets `$53BC`). Remastered adds a way back to the main menu.
+    fn death_items(&self) -> Vec<Item> {
+        let mut items = vec![Item::new("Score", Action::DeathScore).help("show your score")];
+        let save = self.newest_save();
+        let load = Item::new("Load game", Action::DeathLoad).help("go back to the saved game");
+        items.push(match save {
+            Some(_) => load,
+            None => load.enabled(false).help("no saved game to load"),
+        });
+        items.push(
+            Item::new("Pause game", Action::Close).help("stay here; a menu key opens this again"),
+        );
+        if self.settings.save_anywhere {
+            items.push(Item::new("Main menu", Action::ToTitle).help("back to the main menu"));
+        }
+        items
+    }
+
+    /// Death menu "Load game": load the newest allowed save and revive.
+    pub(crate) fn death_load(&mut self) {
+        let Some(sl) = self.newest_save() else {
+            self.state.say("There is no saved game.");
+            return;
+        };
+        self.menu.close();
+        self.load_from(sl);
+        if self.combat.health() > crate::combat::DEAD_AT {
+            self.combat.dead = None;
+        }
     }
 
     pub(crate) fn snapshot(&self) -> SaveGame {

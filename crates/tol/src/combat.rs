@@ -417,6 +417,7 @@ impl Combat {
     }
 
     /// Back to life after death, at full health.
+    #[cfg(test)]
     pub fn revive(&mut self) {
         self.clear_field();
         self.dead = None;

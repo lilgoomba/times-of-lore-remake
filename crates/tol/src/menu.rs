@@ -34,6 +34,9 @@ pub enum Page {
     Gamepad,
     /// Pause menu: the quest journal and clue log.
     Journal,
+    /// After "You collapse, dead.": the Amiga's game options, which is
+    /// the only way on (load the saved game).
+    Death,
 }
 
 /// What a [`Page::Pick`] list is for.
@@ -101,6 +104,10 @@ pub enum Action {
     Rebind(&'static str),
     /// Controller page: the default buttons, dead zone and rumble.
     ResetPad,
+    /// Death menu: show the score.
+    DeathScore,
+    /// Death menu: load the saved game and come back to life.
+    DeathLoad,
 }
 
 #[derive(Debug, Clone)]

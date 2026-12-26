@@ -356,10 +356,23 @@ level. Saves from before, with a `score` line, load as before.
 - **Collapse:** when health is 15 or less, "You collapse, dead."
   plays, the game stops (`$538A = 1`), and the player sprite becomes
   cell 65 and steps to 68 (the gravestone) every 8 ticks (`$58F4`).
-- **After that [guess]:** what comes next was not traced. `tol` waits
-  3 seconds and then restarts:
-  - Classic: from the inn save, or else the start position.
-  - Remastered: from the newest save.
+- **After that [code]:** the game does not restart by itself. It runs
+  a death loop (`$5918`-`$5996`) that waits one video frame per pass
+  (`$BC6`). The player sprite goes from cell 65 to the gravestone 68,
+  one step every 8 frames (`$6D14`). The hand pointer is put on the
+  game options icon (`$536C = 7`, `$5944`), and while health is 15 the
+  pointer cannot be moved to another icon (`$5B88`). Choosing game
+  options offers "score", "load game" and "pause game" (`$DBAB`).
+  Only a successful "load game" ends the loop: the load routine sets
+  `$53BC = 1` (`$AA8E`). Then the palette is swapped back (`$6C2E`),
+  the player sprite is restored and play goes on from the loaded game
+  (`$5998`-`$59AC`). With no save, or a failed read ("Disk Read Write
+  Error!"), the gravestone stays.
+- **In `tol` [tol]:** after 32 ticks (the gravestone) the death
+  choices open: Score, Load game (the newest save allowed by the
+  rules, the inn save in Classic) and Pause game, which closes the box
+  and leaves the gravestone; a menu key opens the choices again.
+  Remastered adds Main menu. Nothing restarts on its own.
 - **Guard capture:** being arrested (`$53BA`) prints "You are thrown
   into the dungeon to rot." and sets health to 15, which also kills
   the player. `tol` does this for the prison guards.

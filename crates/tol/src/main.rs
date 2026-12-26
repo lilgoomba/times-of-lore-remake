@@ -851,7 +851,9 @@ const HUNGER_STARVING: i32 = 0x20;
 const RATION: i32 = 0x48;
 
 /// Ticks after death before the game restarts from a save.
-const RESTART_TICKS: u32 = 150;
+/// Ticks after death before the death choices open: the remains
+/// reach the gravestone after 4 frames of 8 ticks (`$5956`).
+const DEATH_MENU_TICKS: u32 = 32;
 
 /// Open ground for monsters: the same attributes as the player's map.
 struct MonsterGround<'a> {
@@ -1176,42 +1178,6 @@ impl Game {
         self.sfx.push(n);
     }
 
-    /// Restart after death: Classic goes back to the inn save (the
-    /// Amiga's only save), Remastered to the newest save; with no save,
-    /// a fresh start.
-    fn restart_after_death(&mut self) {
-        let slot = self.saves.as_ref().and_then(|d| {
-            let slots: Vec<Slot> = if self.settings.save_anywhere {
-                Slot::all()
-            } else {
-                vec![Slot::Inn]
-            };
-            slots
-                .into_iter()
-                .filter_map(|sl| {
-                    let t = std::fs::metadata(d.path(sl)).ok()?.modified().ok()?;
-                    Some((t, sl))
-                })
-                .max_by_key(|&(t, _)| t)
-                .map(|(_, sl)| sl)
-        });
-        self.combat.revive();
-        self.attack = 0;
-        match slot {
-            Some(sl) => {
-                self.load_from(sl);
-                self.combat.clear_field();
-            }
-            None => {
-                self.state = State::default();
-                self.place_at_start();
-                self.combat.score = 0;
-                self.hunger = HUNGER_START;
-                self.state.say("You wake again where your journey began.");
-            }
-        }
-    }
-
     /// The exit rule (`$6F96`, `$70E2`, `$7202`, `$73CE`): entering a
     /// building through a door starts a count at 0 if the player came in
     /// going up or left; each step further in that way adds, each step
@@ -1319,9 +1285,13 @@ impl Game {
         // Time runs; the player stands while a menu is open.
         self.play_ticks += 1;
         if let Some(t) = self.combat.dead {
-            if t >= RESTART_TICKS {
-                self.restart_after_death();
-            } else {
+            // The Amiga never restarts by itself: the death loop
+            // (`$5924`) waits until "load game" succeeds. Once the
+            // gravestone shows, offer the death choices.
+            if t == DEATH_MENU_TICKS && !self.menu.is_open() {
+                self.open_menu(Page::Death);
+            }
+            {
                 let ev = self.combat.tick(
                     self.combat_ctx(false),
                     &MonsterGround {
@@ -1552,6 +1522,15 @@ impl Game {
         self.draw_compass(f);
         if framed && self.icon_bar_command_open() {
             self.draw_icon_bar_cursor(f);
+        } else if framed && self.combat.dead.is_some() && self.world.menu_pointer.is_some() {
+            // Dead: the Amiga puts its hand pointer on the game options
+            // icon (`$5944` sets `$536C = 7`) and keeps it there.
+            let x = (tol_amiga::graphics::MENU_POINTER_X0
+                + 7 * tol_amiga::graphics::MENU_POINTER_STEP) as i64;
+            let y = tol_amiga::graphics::MENU_POINTER_Y as i64;
+            if let Some(hand) = self.world.menu_pointer.as_ref() {
+                self.world.draw_sprite(f, hand, x, y, false);
+            }
         }
         if !framed {
             self.menu.draw(f);
@@ -5647,6 +5626,9 @@ mod guard_and_message_tests {
         let mut moves = 0;
         let mut last = (g.people.list[i].x, g.people.list[i].y);
         for _ in 0..520_000u64 {
+            // Death now waits for "Load game" instead of restarting, so
+            // keep the idle player alive while the guard is watched.
+            g.combat.set_health(combat::MAX_HEALTH);
             g.tick(Input::default());
             let p = g.people.list[i];
             if (p.x, p.y) != last {
@@ -7101,5 +7083,94 @@ mod missile_sprite_tests {
         for other in &seen[1..] {
             assert_eq!(&seen[0], other, "missile icons differ between copies");
         }
+    }
+}
+
+#[cfg(test)]
+mod death_flow_tests {
+    use super::*;
+
+    fn load(settings: Settings) -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), settings);
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        Some(g)
+    }
+
+    #[test]
+    fn death_waits_for_load_instead_of_restarting_with_amiga_files() {
+        let Some(mut g) = load(Settings::default()) else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("tol-death-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        g.saves = Some(save::SaveDir(dir.clone()));
+        g.save_to(Slot::Quick);
+        assert!(g.saves.as_ref().unwrap().exists(Slot::Quick));
+        g.combat.set_health(15);
+        for _ in 0..3 * game::UPDATE_TICKS {
+            g.tick(Input::default());
+            if g.combat.dead.is_some() {
+                break;
+            }
+        }
+        assert!(g.combat.dead.is_some(), "health 15 kills the player");
+        let pos = (g.player.x, g.player.y);
+        for _ in 0..600 {
+            g.tick(Input::default());
+        }
+        assert!(g.combat.dead.is_some(), "no automatic restart");
+        assert_eq!(
+            (g.player.x, g.player.y),
+            pos,
+            "the body stays where it fell"
+        );
+        assert_eq!(
+            g.menu.top().map(|s| s.page),
+            Some(Page::Death),
+            "the death choices open once the gravestone shows"
+        );
+        let labels: Vec<String> = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(&labels[..3], ["Score", "Load game", "Pause game"]);
+        assert!(
+            labels.iter().any(|l| l == "Main menu"),
+            "Remastered adds Main menu"
+        );
+        // Menu keys while dead open the death choices, not the commands.
+        g.menu.close();
+        g.open_menu(Page::Command);
+        assert_eq!(g.menu.top().map(|s| s.page), Some(Page::Death));
+        // Loading brings the player back to life.
+        g.death_load();
+        assert!(g.combat.dead.is_none(), "load ends the death");
+        assert!(g.combat.health() > combat::DEAD_AT);
+
+        // Classic: only Score, Load game and Pause game.
+        let mut c = load(Settings::classic()).unwrap();
+        c.combat.dead = Some(40);
+        c.open_menu(Page::Pause);
+        let labels: Vec<String> = c
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(labels, ["Score", "Load game", "Pause game"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
