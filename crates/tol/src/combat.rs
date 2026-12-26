@@ -20,8 +20,13 @@ pub const MAX_MONSTERS: usize = 8;
 pub const STAR_CELL: usize = 94;
 /// ALLDATA cells 65-68: remains, then a gravestone (type 16 at `$2DA0`).
 pub const DEATH_CELL: usize = 65;
-/// Ticks per death-animation frame (not decoded; a guess).
-pub const DEATH_FRAME_TICKS: u32 = 8;
+/// Passes per monster death-animation frame: the remains counter
+/// (`$12488`) advances every 4th pass (`$16D8`, `$1A70`).
+pub const DEATH_FRAME_TICKS: u32 = 4;
+/// Ticks (50 Hz frames) per frame of the player's death animation: the
+/// death loop (`$5924`) waits one frame (`$BC6`) and advances the
+/// remains (`$D02`, cells 65-68) every 8 loops (`$6D14`).
+pub const PLAYER_DEATH_FRAME_TICKS: u32 = 8;
 /// Ticks of one game hour (`$11247` x `$11246` x 4 = 10 x 256 x 4).
 pub const HOUR_TICKS: u64 = 10 * 256 * 4;
 /// Hour at the start: a new game runs the clock a quarter hour at a
@@ -235,9 +240,8 @@ impl Monster {
     fn alive(&self) -> bool {
         self.dying.is_none() && self.hp > 0
     }
-    /// Showing the hit star (`$12478`): drawn over the monster's own
-    /// sprite, which stays visible underneath [tol]; the Amiga draws
-    /// the star in place of the monster (`$25F6`).
+    /// Showing the hit star (`$12478`): drawn in place of the monster
+    /// (`$25F6`), for two passes.
     pub fn struck(&self) -> bool {
         self.dying.is_none() && self.flash > 0
     }
@@ -506,6 +510,10 @@ impl Combat {
         }
         for m in self.monsters.iter_mut() {
             if let Some(mm) = m {
+                // The hit star (`$12478`) counts down each time the
+                // monster list is built for drawing (`$25F2`), once per
+                // pass, so it shows for two passes.
+                mm.flash = mm.flash.saturating_sub(1);
                 if let Some(t) = &mut mm.dying {
                     *t += 1;
                     if *t >= 4 * DEATH_FRAME_TICKS {
@@ -750,7 +758,6 @@ impl Combat {
             let Some(m) = self.monsters[i] else { continue };
             if let Some(mm) = &mut self.monsters[i] {
                 mm.prev = (mm.x, mm.y);
-                mm.flash = mm.flash.saturating_sub(1);
             }
             if !m.alive() {
                 continue;
@@ -1408,5 +1415,42 @@ mod tests {
                 assert_eq!(missile_icon(ty, d), 0x26);
             }
         }
+    }
+
+    #[test]
+    fn hit_star_lasts_two_passes() {
+        let mut c = Combat::new(Rules::classic());
+        put(&mut c, 0, 2, 10, 6);
+        c.monsters[0].as_mut().unwrap().hp = 5;
+        c.monsters[0].as_mut().unwrap().flash = 2;
+        let k = ctx((10, 10));
+        assert!(c.monsters[0].unwrap().struck());
+        c.tick(k, &Open);
+        assert!(
+            c.monsters[0].unwrap().struck(),
+            "still shown on the next pass"
+        );
+        c.tick(k, &Open);
+        assert!(!c.monsters[0].unwrap().struck(), "gone after two passes");
+    }
+
+    #[test]
+    fn death_animation_is_four_frames_of_four_passes() {
+        assert_eq!(DEATH_FRAME_TICKS, 4);
+        let mut c = Combat::new(Rules::classic());
+        put(&mut c, 0, 2, 10, 6);
+        {
+            let m = c.monsters[0].as_mut().unwrap();
+            m.hp = 0;
+            m.dying = Some(0);
+        }
+        let k = ctx((10, 10));
+        for pass in 0..16u32 {
+            let m = c.monsters[0].expect("remains stay for 16 passes");
+            assert_eq!(m.cell(), DEATH_CELL + (pass / 4) as usize, "pass {pass}");
+            c.tick(k, &Open);
+        }
+        assert!(c.monsters[0].is_none(), "slot freed after 16 passes");
+        assert_eq!(PLAYER_DEATH_FRAME_TICKS, 8);
     }
 }

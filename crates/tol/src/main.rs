@@ -1610,15 +1610,18 @@ impl Game {
                     let (ox, oy) =
                         self.combat
                             .draw_offset(&m, self.update_phase(), game::UPDATE_TICKS as i64);
-                    if let Some(s) = self.world.cells.get(m.cell()) {
+                    // Struck: the star cell in place of the monster (`$25F6`).
+                    let cell = if m.struck() {
+                        combat::STAR_CELL
+                    } else {
+                        m.cell()
+                    };
+                    if let Some(s) = self.world.cells.get(cell) {
                         let mx = m.x * game::TILE_PX + 4 + ox;
                         let bottom = (m.y + 2) * game::TILE_PX + oy;
                         let sx = mx - cx - s.w as i64 / 2;
                         let sy = bottom - cy - s.bottom() as i64;
                         self.world.draw_sprite(f, s, sx, sy, false);
-                        if m.struck() {
-                            self.draw_strike(f, mx - cx, bottom - cy);
-                        }
                     }
                 }
             }
@@ -1661,7 +1664,7 @@ impl Game {
         let body_bottom = p.y + 12;
         // Dead: remains, then the gravestone ($58F4); struck: the star.
         let special = if let Some(t) = self.combat.dead {
-            Some(combat::DEATH_CELL + ((t / combat::DEATH_FRAME_TICKS) as usize).min(3))
+            Some(combat::DEATH_CELL + ((t / combat::PLAYER_DEATH_FRAME_TICKS) as usize).min(3))
         } else if self.combat.player_flash > 0 {
             Some(combat::STAR_CELL)
         } else {
@@ -4307,7 +4310,7 @@ mod combat_fix_tests {
     }
 
     #[test]
-    fn hit_star_is_drawn_over_monster_and_person_sprites() {
+    fn hit_star_replaces_monster_and_person_sprites() {
         let Some(mut g) = load(Settings::default()) else {
             return;
         };
@@ -4337,19 +4340,15 @@ mod combat_fix_tests {
         let after = frame(&mut g);
         let (changed, star) = overlay_check(&mut g, &before, &after);
         assert!(star > 10, "star drawn: {star} of {changed}");
-        // Pixels of the monster away from the star stay as they were:
-        // the monster is not replaced. Count unchanged monster pixels by
-        // comparing with the background: the monster's own pixels that
-        // the star does not cover are unchanged.
-        // Only pixels under the star change; had the star replaced the
-        // monster, the monster's pixels around it would change too.
+        // The monster is replaced: its pixels outside the star change
+        // too, so more pixels change than the star has opaque pixels.
         let star_opaque = {
             let st = &g.world.cells[combat::STAR_CELL];
             (0..st.w * st.h).filter(|&i| !st.transparent[i]).count()
         };
         assert!(
-            changed <= star_opaque,
-            "changed {changed}, star covers {star_opaque}"
+            changed > star_opaque,
+            "monster not replaced: changed {changed}, star covers {star_opaque}"
         );
         // The same for a placed person, the orc.
         face_orc(&mut g, 3);
@@ -4360,8 +4359,8 @@ mod combat_fix_tests {
         let (changed, star) = overlay_check(&mut g, &before, &after);
         assert!(star > 10, "star drawn on the orc: {star} of {changed}");
         assert!(
-            changed <= star_opaque,
-            "orc: changed {changed}, star covers {star_opaque}"
+            changed > star_opaque,
+            "orc not replaced: changed {changed}, star covers {star_opaque}"
         );
     }
 }

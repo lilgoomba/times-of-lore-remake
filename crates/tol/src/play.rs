@@ -846,13 +846,11 @@ impl Game {
         }
         let mut rng = self.combat.rng;
         if update {
-            // The hit star on a person lasts two of its updates, as the
-            // Amiga counts it down (`$2444`).
-            let group = (passes % crate::npcs::PEOPLE_PER_PASS) as usize;
+            // The hit star on a person (`$11734`) counts down each time
+            // the people are drawn (`$243C`), once per pass, so it shows
+            // for two passes.
             for p in self.people.list.iter_mut() {
-                if p.slot / crate::npcs::SLOTS_PER_PASS == group {
-                    p.flash = p.flash.saturating_sub(1);
-                }
+                p.flash = p.flash.saturating_sub(1);
             }
             let hour = self.combat.hour() as u8;
             let ground = PeopleGround {
@@ -1130,15 +1128,6 @@ impl Game {
         }
     }
 
-    /// The hit star (cell `$5E`), centred on a body whose centre is at
-    /// screen (`mx`, `bottom` = its feet line), drawn over the body.
-    pub(crate) fn draw_strike(&self, f: &mut Frame, mx: i64, bottom: i64) {
-        if let Some(s) = self.world.cells.get(crate::combat::STAR_CELL) {
-            self.world
-                .draw_sprite(f, s, mx - s.w as i64 / 2, bottom - s.bottom() as i64, false);
-        }
-    }
-
     /// One person.
     pub(crate) fn draw_person(&self, f: &mut Frame, i: usize, cx: i64, cy: i64) {
         let p = self.people.list[i];
@@ -1150,6 +1139,10 @@ impl Game {
                 cell = self.people.cell(&p).0 + f;
             }
         }
+        // Struck: the star cell in place of the person (`$2440`).
+        if p.flash > 0 {
+            cell = crate::combat::STAR_CELL;
+        }
         if let Some(s) = self.world.cells.get(cell) {
             let mx = (p.x + 1) * game::TILE_PX + 4 + p.sub.0 as i64;
             let bottom = (p.y + 3) * game::TILE_PX + p.sub.1 as i64;
@@ -1160,11 +1153,6 @@ impl Game {
                 bottom - cy - s.bottom() as i64,
                 false,
             );
-        }
-        if p.flash > 0 {
-            let mx = (p.x + 1) * game::TILE_PX + 4 + p.sub.0 as i64;
-            let bottom = (p.y + 3) * game::TILE_PX + p.sub.1 as i64;
-            self.draw_strike(f, mx - cx, bottom - cy);
         }
     }
 

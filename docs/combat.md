@@ -120,19 +120,19 @@ attacks (`$53AA` state), so each press gives at most one attack
 4. **Plain swing [code]:** with no target and nothing to throw, the
    player just swings.
 
-**Monster hit flash [code]:** a struck monster gets `$12478 = 2` and
-is drawn as the star cell for two of its updates. The 8-tick duration
-in `tol` is a **[guess]**.
+**Monster hit flash [code]:** a struck monster gets `$12478 = 2`
+and is drawn as the star cell for two passes. The counter is lowered
+each time the monster list is built for drawing (`$25EC`-`$25F2`),
+once per pass.
 
-**Hit star drawn over the creature [tol]:** on the Amiga (ADF and
-WHDLoad alike) the drawing code puts the star cell `$5E` *in place of*
-the creature: `$2440` for a person whose `$11734` is set, `$25F6` for a
-monster whose `$12478` is set. So a creature that takes several hits
-vanishes for a moment on every hit and comes back. `tol` draws the
-creature's own sprite as usual and the star on top of it, for monsters
-and for placed people (people hit by a blow or a thrown weapon now
-show the star too; `tol` did not draw it for them before). The star
-lasts two of the creature's updates, as on the Amiga.
+**Hit star drawn in place of the creature [code]:** on the Amiga (ADF
+and WHDLoad alike) the drawing code puts the star cell `$5E` *in place
+of* the creature: `$2440` for a person whose `$11734` is set, `$25F6`
+for a monster whose `$12478` is set. So a creature that takes several
+hits vanishes for a moment on every hit and comes back. `tol` does the
+same, for monsters and for placed people. The person's counter
+(`$11734`) is lowered the same way when the people are drawn
+(`$243C`), so it also lasts two passes.
 
 ## Monsters
 
@@ -334,7 +334,10 @@ level. Saves from before, with a `score` line, load as before.
   - A slime vanishes at once.
   - Other monsters become type 16 (cells 65–68: remains, then a
     gravestone), animated over 4 frames, after which the slot is
-    freed. The frame rate in `tol` (8 ticks) is a **[guess]**.
+    freed. The remains counter (`$12488`) advances every 4th pass
+    (`$1A70`, run when `$27EC & 3 == 0`), and the slot is freed when
+    it would pass 3, so the remains show for 16 passes (4 per frame).
+    `tol` uses the same timing.
 - **Sound:** sound 1 plays.
 - **Drops:** if the signed random word is above 10000 (about 35 %) and
   the type is not 4 or 20, an item from the table at `$41CC`
