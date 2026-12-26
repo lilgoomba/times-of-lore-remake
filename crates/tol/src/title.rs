@@ -106,6 +106,7 @@ impl Game {
         self.explored = crate::map::Explored::default();
         self.prince_visited = false;
         self.journal_clues.clear();
+        self.conversation.clear();
         self.journal_asked.clear();
         self.map = None;
         self.play_ticks = 0;

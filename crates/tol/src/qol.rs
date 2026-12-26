@@ -40,6 +40,7 @@ pub fn parse_page(s: &str) -> Result<Page, String> {
         "newgame" => Page::NewGame,
         "controller" | "gamepad" => Page::Gamepad,
         "journal" => Page::Journal,
+        "log" => Page::Log,
         _ => {
             return Err(format!(
                 "unknown menu {s:?} (command, pause, save, load, travel, settings, controller, inn, title, newgame)"
@@ -216,6 +217,10 @@ impl Game {
                     Item::new("Journal", Action::Open(Page::Journal))
                         .help("quest objective, clues heard and keywords"),
                 );
+                items.push(
+                    Item::new("Conversation log", Action::Open(Page::Log))
+                        .help("reread everything people have said"),
+                );
                 items.push(Item::new("Settings", Action::Open(Page::Settings)));
                 items.push(
                     Item::new("Quit to main menu", Action::ToTitle)
@@ -328,6 +333,7 @@ impl Game {
             Page::Title | Page::NewGame => self.title_items(page),
             Page::Gamepad => self.gamepad_items(),
             Page::Journal => ("Journal".into(), self.journal_items()),
+            Page::Log => ("Conversation log".into(), self.log_items()),
             Page::Death => ("You collapse, dead.".into(), self.death_items()),
         }
     }
@@ -523,6 +529,43 @@ impl Game {
         self.state.dialogue = None;
     }
 
+    /// Remember a line of conversation ("speaker: text") in the log.
+    pub(crate) fn note_conversation(&mut self, line: &str) {
+        let line = line.trim();
+        if line.is_empty() || line.ends_with(": ...") {
+            return;
+        }
+        if self.conversation.last().is_some_and(|l| l == line) {
+            return;
+        }
+        self.conversation.push(line.to_string());
+        const MAX: usize = 200;
+        if self.conversation.len() > MAX {
+            let drop = self.conversation.len() - MAX;
+            self.conversation.drain(..drop);
+        }
+    }
+
+    /// The conversation log as menu rows, long speeches wrapped.
+    fn log_items(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        if self.conversation.is_empty() {
+            items.push(Item::new("(nobody has said anything yet)", Action::Close).enabled(false));
+        }
+        let width = match self.settings.view {
+            settings::View::Classic => 24,
+            _ => 44,
+        };
+        for line in &self.conversation {
+            for (n, part) in crate::play::wrap(line, width).into_iter().enumerate() {
+                let text = if n == 0 { part } else { format!("  {part}") };
+                items.push(Item::new(text, Action::Close));
+            }
+        }
+        items.push(Item::new("Back", Action::Close));
+        items
+    }
+
     /// Remember a line heard in conversation for the journal.
     pub(crate) fn note_clue(&mut self, line: &str) {
         let line = line.trim();
@@ -662,6 +705,7 @@ impl Game {
             clock: Some(self.combat.clock),
             journal_clues: self.journal_clues.clone(),
             journal_asked: self.journal_asked.clone(),
+            conversation: self.conversation.clone(),
             people: self
                 .people
                 .list
@@ -777,6 +821,7 @@ impl Game {
         self.prince_visited = g.prince;
         self.journal_clues = g.journal_clues.clone();
         self.journal_asked = g.journal_asked.clone();
+        self.conversation = g.conversation.clone();
         self.map = None;
         self.state.dungeon = g.dungeon.filter(|_| g.inside.is_none());
         if !self.restore_people(g) {

@@ -110,6 +110,9 @@ pub struct SaveGame {
     /// The hour the people's schedules were last run for. `None` in
     /// older saves.
     pub people_hour: Option<u8>,
+    /// Conversation log: every line said in conversation, as
+    /// "speaker: text", oldest first. Empty in older saves.
+    pub conversation: Vec<String>,
 }
 
 fn list<T: ToString>(v: &[T], sep: &str) -> String {
@@ -189,6 +192,9 @@ impl SaveGame {
                 .collect();
             s += &format!("people = {}\n", rows.join(";"));
         }
+        if !self.conversation.is_empty() {
+            s += &format!("conversation = {}\n", clean(&self.conversation).join(";"));
+        }
         if let Some(h) = self.people_hour {
             s += &format!("people_hour = {h}\n");
         }
@@ -244,6 +250,14 @@ impl SaveGame {
                                 .collect();
                             (r.len() == PEOPLE_FIELDS).then_some(r)
                         })
+                        .collect();
+                }
+                "conversation" => {
+                    g.conversation = v
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(String::from)
                         .collect();
                 }
                 "people_hour" => g.people_hour = num(k, v).ok().map(|h| h.clamp(0, 15) as u8),
@@ -401,6 +415,7 @@ mod tests {
             journal_asked: Vec::new(),
             people: Vec::new(),
             people_hour: None,
+            conversation: Vec::new(),
         }
     }
 

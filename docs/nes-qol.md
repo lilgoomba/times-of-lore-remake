@@ -78,3 +78,33 @@ kinds of townsfolk play the idle frames of their sprite sets, which the
 Amiga leaves unused while they stand. On by default; `idle_animations`
 (section `[game]`) turns it off; it is on in `--classic` too. See
 [npcs.md](npcs.md#animation-code).
+
+## Remastered extra: conversation log
+
+Not from the NES version. Every line said in conversation is kept, as
+"speaker: text", oldest first. The pause menu's **Conversation log**
+(next to the Journal) shows them, wrapped to the view. Up/Down move one
+row, PageUp/PageDown jump five rows, and the mouse wheel scrolls. The
+same line said twice in a row is kept once, and only the newest 200
+lines are kept. The log is saved with the game (`conversation = ...`);
+saves from before this was added load with an empty log. A new game
+starts with an empty log. `--menu log` opens it for a screenshot.
+
+## Mouse
+
+The mouse works in menus. The pointer is mapped from the window through
+the letterboxed picture, using the same integer or aspect-fit scaling as
+the presenter, so it stays aligned at any window size.
+
+- Classic `TOL.PIC` icon bar: moving over an icon selects it (the hand
+  pointer moves there and the parchment names it); left click uses it;
+  a click off the bar goes back.
+- Menus, including the main menu, pause, settings, journal, conversation
+  log, inventory and other pick lists, talk choices and the text command
+  menu: moving over a row selects it, left click chooses it, a click
+  outside the box or a right click goes back, and the wheel moves the
+  selection.
+- Intro pages: left click continues, right click goes back.
+- World map: left click on a town marker fast-travels there when fast
+  travel is allowed, then closes the map; a click elsewhere, or a right
+  click, closes the map.

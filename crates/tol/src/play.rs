@@ -60,6 +60,7 @@ impl Game {
     pub(crate) fn speak(&mut self, who: &str, text: &str) {
         let t = format!("{who}: {text}");
         self.note_clue(&t);
+        self.note_conversation(&t);
         let ticks = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
         self.state.dialogue = Some((t, ticks));
     }

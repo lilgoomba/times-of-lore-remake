@@ -812,6 +812,8 @@ pub(crate) struct Game {
     pub(crate) prince_visited: bool,
     /// Lines heard in conversation and news, oldest first (the journal).
     pub(crate) journal_clues: Vec<String>,
+    /// Full conversation log, oldest first ("speaker: text").
+    pub(crate) conversation: Vec<String>,
     /// Keywords that have been asked about, in the order asked.
     pub(crate) journal_asked: Vec<String>,
     /// The hunger counter (`$1A6E`): down by 1 every 64 passes.
@@ -930,6 +932,7 @@ impl Game {
             explored: map::Explored::default(),
             prince_visited: false,
             journal_clues: Vec::new(),
+            conversation: Vec::new(),
             journal_asked: Vec::new(),
             scroll_travel: false,
             autofight: args.autofight,
@@ -3217,6 +3220,19 @@ fn run_window(
                         ctl.down = true;
                     }
                     if g.menu.is_open() || g.intro.is_some() {
+                        // PageUp/PageDown jump several rows in lists
+                        // such as the conversation log.
+                        if matches!(k, Keycode::PageUp | Keycode::PageDown) {
+                            let n = if k == Keycode::PageUp {
+                                Nav::Up
+                            } else {
+                                Nav::Down
+                            };
+                            for _ in 0..5 {
+                                g.menu_nav(n);
+                            }
+                            continue;
+                        }
                         if let Some(n) = nav(k) {
                             g.menu_nav(n);
                         }
@@ -7544,5 +7560,117 @@ mod mouse_tests {
         assert_eq!(m.row_at((l.x + 10) as i64, (l.y + 5) as i64), None, "title");
         assert!(!m.in_box(0, 0));
         assert!(m.in_box((l.x + 1) as i64, (l.y + 1) as i64));
+    }
+}
+
+#[cfg(test)]
+mod conversation_log_tests {
+    use super::*;
+
+    #[test]
+    fn conversation_log_records_dedups_and_caps() {
+        // Recording rules, without game files.
+        let mut log: Vec<String> = Vec::new();
+        let note = |log: &mut Vec<String>, line: &str| {
+            let line = line.trim();
+            if line.is_empty() || line.ends_with(": ...") {
+                return;
+            }
+            if log.last().is_some_and(|l| l == line) {
+                return;
+            }
+            log.push(line.to_string());
+            if log.len() > 200 {
+                let drop = log.len() - 200;
+                log.drain(..drop);
+            }
+        };
+        note(&mut log, "Prior: seek the Urn");
+        note(&mut log, "Prior: seek the Urn");
+        note(&mut log, "Guard: ...");
+        assert_eq!(log, ["Prior: seek the Urn"]);
+        for i in 0..250 {
+            note(&mut log, &format!("Speaker: line {i}"));
+        }
+        assert_eq!(log.len(), 200);
+        assert_eq!(log.last().unwrap(), "Speaker: line 249");
+    }
+
+    #[test]
+    fn conversation_log_scrolls_and_round_trips() {
+        let mut m = Menu::default();
+        let mut items: Vec<menu::Item> = (0..40)
+            .map(|i| menu::Item::new(format!("Line {i}"), menu::Action::Close))
+            .collect();
+        items.push(menu::Item::new("Back", menu::Action::Close));
+        m.push(Page::Log, "Conversation log", items);
+        let mut f = Frame::new(320, 200);
+        m.draw(&mut f);
+        for _ in 0..30 {
+            m.nav(Nav::Down);
+        }
+        m.draw(&mut f);
+        assert_eq!(m.top().unwrap().sel, 30);
+        assert!(m.top().unwrap().top > 0, "the list scrolled");
+        for _ in 0..5 {
+            m.nav(Nav::Up);
+        }
+        assert_eq!(m.top().unwrap().sel, 25);
+
+        let g = save::SaveGame {
+            conversation: vec!["Prior Kane: seek the Urn".into(), "Smitty: hello".into()],
+            ..Default::default()
+        };
+        let text = g.to_text();
+        let back = save::SaveGame::from_text(&text).unwrap();
+        assert_eq!(back.conversation, g.conversation);
+        let old: String = text
+            .lines()
+            .filter(|l| !l.starts_with("conversation"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(save::SaveGame::from_text(&old)
+            .unwrap()
+            .conversation
+            .is_empty());
+    }
+
+    #[test]
+    fn talking_fills_the_conversation_log_with_amiga_files() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut g = Game::new(world, &Args::default(), Settings::default());
+        g.saves = None;
+        g.settings_path = None;
+        g.show_title();
+        g.new_game(1);
+        g.speak("Prior Kane", "Seek the Urn of the Kings.");
+        g.speak("Smitty", "Welcome to the tavern.");
+        assert_eq!(
+            g.conversation,
+            [
+                "Prior Kane: Seek the Urn of the Kings.",
+                "Smitty: Welcome to the tavern."
+            ]
+        );
+        let snap = g.snapshot();
+        g.conversation.clear();
+        g.restore(&snap);
+        assert_eq!(g.conversation.len(), 2);
+        g.open_menu(Page::Pause);
+        g.open_menu(Page::Log);
+        let labels: Vec<String> = g
+            .menu
+            .top()
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("Seek the Urn")));
     }
 }

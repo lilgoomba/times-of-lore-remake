@@ -34,6 +34,8 @@ pub enum Page {
     Gamepad,
     /// Pause menu: the quest journal and clue log.
     Journal,
+    /// Pause menu: the full conversation log.
+    Log,
     /// After "You collapse, dead.": the Amiga's game options, which is
     /// the only way on (load the saved game).
     Death,
