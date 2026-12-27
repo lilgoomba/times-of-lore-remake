@@ -777,6 +777,12 @@ pub(crate) struct Game {
     /// Ids of the towns visited (fast travel).
     visited: Vec<String>,
     play_ticks: u64,
+    /// Ticks spent with a conversation on screen while a menu holds the
+    /// world still (a reply, the topics). The dialogue timer is frozen
+    /// then, so the parchment pages the speech with this count instead.
+    dialogue_hold_ticks: u32,
+    /// The conversation `dialogue_hold_ticks` belongs to.
+    dialogue_hold_for: Option<String>,
     attack: u32,
     /// Monsters, missiles and health (docs/combat.md).
     pub(crate) combat: combat::Combat,
@@ -922,6 +928,8 @@ impl Game {
             menu: Menu::default(),
             visited: Vec::new(),
             play_ticks: 0,
+            dialogue_hold_ticks: 0,
+            dialogue_hold_for: None,
             attack: 0,
             combat: combat::Combat::new(combat_rules(&settings_for_rules)),
             items: items::Items::new(&[]),
@@ -1292,6 +1300,16 @@ impl Game {
         }
         self.explore_here();
         if self.world_paused() || self.map.is_some() {
+            // A reply or topics menu holds the world, and the dialogue
+            // timer with it. Keep counting so a long speech still pages.
+            if self.world_paused() && self.state.dialogue.is_some() {
+                let text = self.state.dialogue.as_ref().map(|d| d.0.clone());
+                if self.dialogue_hold_for != text {
+                    self.dialogue_hold_for = text;
+                    self.dialogue_hold_ticks = 0;
+                }
+                self.dialogue_hold_ticks = self.dialogue_hold_ticks.saturating_add(1);
+            }
             return;
         }
         // Time runs; the player stands while a menu is open.
@@ -1932,6 +1950,25 @@ impl Game {
         }
     }
 
+    /// Which page of a paged conversation is showing. Normally the page
+    /// follows the dialogue timer, as in the dialogue box. While a menu
+    /// holds the world still (a reply, the topics) that timer is frozen,
+    /// so the pages turn on `dialogue_hold_ticks` instead, at the same
+    /// pace, and repeat; the speech itself stays until the menu closes.
+    fn dialogue_page(&self, done: usize, total: u32, pages: usize) -> usize {
+        if pages <= 1 {
+            return 0;
+        }
+        if self.world_paused() {
+            let same = self.dialogue_hold_for.as_deref()
+                == self.state.dialogue.as_ref().map(|(t, _)| t.as_str());
+            let held = if same { self.dialogue_hold_ticks } else { 0 };
+            let per = (total / pages as u32).max(1);
+            return ((held / per) as usize) % pages;
+        }
+        (done * pages / total.max(1) as usize).min(pages - 1)
+    }
+
     /// The Classic view inside the `TOL.PIC` frame: the health candle
     /// stands on the frame's candle holder at the right (the Amiga draws
     /// it at x 272, y 30, `$8B92`), and the status line and messages are
@@ -1976,28 +2013,14 @@ impl Game {
             let total =
                 (t.len() as u32 * play::DIALOGUE_TICKS_PER_CHAR).max(play::DIALOGUE_MIN_TICKS);
             let done = total.saturating_sub(*left) as usize;
-            let page = (done * pages / total.max(1) as usize).min(pages - 1);
+            let page = self.dialogue_page(done, total, pages);
             let shown = &lines[page * ROOM_LINES..((page + 1) * ROOM_LINES).min(lines.len())];
             for (k, l) in shown.iter().enumerate() {
                 f.text(156usize.saturating_sub(width(l) / 2), 135 + 9 * k, l, INK);
             }
-            if pages > 1 {
-                // The bottom of the parchment curls away, so the page
-                // marker goes on the status row, at the right if it fits
-                // beside the status and otherwise at the left.
-                let m = format!("{}/{}", page + 1, pages);
-                let status_right = 156 + width(&status).div_ceil(2);
-                let status_left = 156usize.saturating_sub(width(&status) / 2);
-                let mw = width(&m);
-                let x = if status_right + 6 + mw <= 256 {
-                    256 - mw
-                } else if status_left >= 56 + mw + 6 {
-                    56
-                } else {
-                    256usize.saturating_sub(mw)
-                };
-                f.text(x, 123, &m, INK);
-            }
+            // No page marker: the status row has no room beside a long
+            // place name or a large gold value, and the parchment has no
+            // other clear line. The pages turn by themselves.
             return;
         }
         if let Some((m, _)) = &self.state.message {
@@ -7760,5 +7783,97 @@ mod frame_dialogue_tests {
         let play = ink_in(&f, 72, 8, 72 + 176, 8 + 96);
         assert!(parchment > 20, "dialogue ink on parchment: {parchment}");
         assert_eq!(play, 0, "dialogue ink left in the play window: {play}");
+    }
+}
+
+#[cfg(test)]
+mod frame_paging_tests {
+    use super::*;
+
+    fn classic_game() -> Option<Game> {
+        let path = std::env::var_os("TOL_AMIGA")?;
+        let src = tol_amiga::source::AmigaSource::open(std::path::Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut settings = Settings::default();
+        settings.view = settings::View::Classic;
+        settings.amiga_frame = true;
+        Some(Game::new(world, &Args::default(), settings))
+    }
+
+    fn draw(g: &mut Game) -> Frame {
+        let (w, h) = g.frame_size();
+        let mut f = Frame::new(w, h);
+        g.draw(&mut f);
+        f
+    }
+
+    fn band(f: &Frame, y0: usize, y1: usize) -> Vec<u8> {
+        f.px[y0 * f.w * 3..y1 * f.w * 3].to_vec()
+    }
+
+    const LONG: &str = "Prior: Greetings, adventurer. A burden rests heavily upon my heart, and so I humbly request your aid. Two weeks past, a caravan was sent from Rhyder bearing the Foretelling Stones. The caravan was raided by brigands in the north wood and the Stones were lost. Please seek out these brigands and regain the Stones for the kingdom. Will you accept this task?";
+
+    #[test]
+    fn classic_frame_page_marker_never_covers_the_status_line() {
+        let Some(mut g) = classic_game() else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        for gold in [78u16, 9999, 65535] {
+            g.items.gold = gold;
+            g.state.dialogue = None;
+            let plain = band(&draw(&mut g), 120, 132);
+            // Several moments of a multi-page speech, including later pages.
+            for left in [1200u32, 900, 600, 300, 60] {
+                g.state.dialogue = Some((LONG.into(), left));
+                let f = draw(&mut g);
+                assert_eq!(
+                    band(&f, 120, 132),
+                    plain,
+                    "status row changed by a paged speech (gold {gold}, {left} ticks left)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn classic_frame_speech_pages_while_the_reply_menu_is_open() {
+        let Some(mut g) = classic_game() else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let total =
+            (LONG.len() as u32 * play::DIALOGUE_TICKS_PER_CHAR).max(play::DIALOGUE_MIN_TICKS);
+        g.state.dialogue = Some((LONG.into(), total));
+        g.open_menu(Page::Reply(0));
+        assert!(g.world_paused(), "the reply menu holds the world");
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        let mut order: Vec<usize> = Vec::new();
+        for _ in 0..(total * 3) {
+            let text = band(&draw(&mut g), 132, 163);
+            let idx = match seen.iter().position(|s| *s == text) {
+                Some(i) => i,
+                None => {
+                    seen.push(text);
+                    seen.len() - 1
+                }
+            };
+            if order.last() != Some(&idx) {
+                order.push(idx);
+            }
+            g.tick(Input::default());
+            assert!(
+                g.state.dialogue.is_some(),
+                "speech vanished while the reply menu was open"
+            );
+        }
+        assert!(seen.len() >= 3, "pages shown while waiting: {}", seen.len());
+        // Pages advance in order and start over, rather than sticking.
+        assert!(order.len() > seen.len(), "pages did not cycle: {order:?}");
+        assert_eq!(order[0], 0);
+        assert!(
+            order.windows(2).all(|w| w[1] == (w[0] + 1) % seen.len()),
+            "page order {order:?}"
+        );
     }
 }

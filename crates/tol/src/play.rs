@@ -1174,7 +1174,7 @@ impl Game {
         let pages = lines.len().div_ceil(room).max(1);
         let total = (t.len() as u32 * DIALOGUE_TICKS_PER_CHAR).max(DIALOGUE_MIN_TICKS);
         let done = total.saturating_sub(*left) as usize;
-        let page = (done * pages / total.max(1) as usize).min(pages - 1);
+        let page = self.dialogue_page(done, total, pages);
         let shown = &lines[page * room..((page + 1) * room).min(lines.len())];
         let h = shown.len() * 9 + 6;
         let y0 = f.h.saturating_sub(h + 24);
