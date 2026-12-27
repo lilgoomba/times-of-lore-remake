@@ -1499,9 +1499,8 @@ impl Game {
             f.px[..pic.px.len()].copy_from_slice(&pic.px);
             let mut sub = Frame::new(vw, vh);
             self.draw_world(&mut sub);
-            // Dialogue and menus stay inside the play window.
-            let rows = self.menu.top().map(|s| s.items.len());
-            self.draw_dialogue(&mut sub, rows);
+            // Menus stay inside the play window. Conversation text is
+            // written on the parchment by draw_frame_hud, as on the Amiga.
             // The command menu is the icon bar along the bottom of the
             // frame, not a box over the play window.
             if !self.icon_bar_command_open() {
@@ -1963,6 +1962,41 @@ impl Game {
             if let Some(i) = self.menu.top().and_then(|t| t.items.get(t.sel)) {
                 let label = fit_words(&i.label, ROOM);
                 f.text(156usize.saturating_sub(width(&label) / 2), 140, &label, INK);
+            }
+            return;
+        }
+        if let Some((t, left)) = &self.state.dialogue {
+            // Conversation (and the arrest message) goes under the status
+            // line. The parchment holds three lines there; a longer speech
+            // is shown a page at a time while it stays up, as the dialogue
+            // box does.
+            const ROOM_LINES: usize = 3;
+            let lines = play::wrap(t, ROOM);
+            let pages = lines.len().div_ceil(ROOM_LINES).max(1);
+            let total =
+                (t.len() as u32 * play::DIALOGUE_TICKS_PER_CHAR).max(play::DIALOGUE_MIN_TICKS);
+            let done = total.saturating_sub(*left) as usize;
+            let page = (done * pages / total.max(1) as usize).min(pages - 1);
+            let shown = &lines[page * ROOM_LINES..((page + 1) * ROOM_LINES).min(lines.len())];
+            for (k, l) in shown.iter().enumerate() {
+                f.text(156usize.saturating_sub(width(l) / 2), 135 + 9 * k, l, INK);
+            }
+            if pages > 1 {
+                // The bottom of the parchment curls away, so the page
+                // marker goes on the status row, at the right if it fits
+                // beside the status and otherwise at the left.
+                let m = format!("{}/{}", page + 1, pages);
+                let status_right = 156 + width(&status).div_ceil(2);
+                let status_left = 156usize.saturating_sub(width(&status) / 2);
+                let mw = width(&m);
+                let x = if status_right + 6 + mw <= 256 {
+                    256 - mw
+                } else if status_left >= 56 + mw + 6 {
+                    56
+                } else {
+                    256usize.saturating_sub(mw)
+                };
+                f.text(x, 123, &m, INK);
             }
             return;
         }
@@ -7682,5 +7716,49 @@ mod conversation_log_tests {
             .map(|i| i.label.clone())
             .collect();
         assert!(labels.iter().any(|l| l.contains("Seek the Urn")));
+    }
+}
+
+#[cfg(test)]
+mod frame_dialogue_tests {
+    use super::*;
+
+    fn ink_in(f: &Frame, x0: usize, y0: usize, x1: usize, y1: usize) -> usize {
+        let mut n = 0;
+        for y in y0..y1.min(f.h) {
+            for x in x0..x1.min(f.w) {
+                let i = (y * f.w + x) * 3;
+                if f.px[i..i + 3] == [68, 40, 24] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn classic_frame_dialogue_is_written_on_the_parchment() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            eprintln!("TOL_AMIGA not set; skipped");
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(std::path::Path::new(&path)).unwrap();
+        let world = Overworld::load(&src).unwrap();
+        let mut settings = Settings::default();
+        settings.view = settings::View::Classic;
+        settings.amiga_frame = true;
+        let mut g = Game::new(world, &Args::default(), settings);
+        let line = "Prior: Greetings, adventurer. A burden rests heavily upon my heart.";
+        g.state.dialogue = Some((line.into(), 200));
+        let f = {
+            let (w, h) = g.frame_size();
+            let mut f = Frame::new(w, h);
+            g.draw(&mut f);
+            f
+        };
+        let parchment = ink_in(&f, 40, 132, 270, 162);
+        let play = ink_in(&f, 72, 8, 72 + 176, 8 + 96);
+        assert!(parchment > 20, "dialogue ink on parchment: {parchment}");
+        assert_eq!(play, 0, "dialogue ink left in the play window: {play}");
     }
 }

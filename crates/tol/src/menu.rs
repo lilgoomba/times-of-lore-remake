@@ -205,6 +205,8 @@ pub struct Layout {
     pub h: usize,
     pub top: usize,
     pub rows: usize,
+    /// Extra pixels below the title when the scroll counter has its own line.
+    pub head: usize,
 }
 
 impl Menu {
@@ -288,7 +290,7 @@ impl Menu {
             return None;
         }
         for r in 0..l.rows {
-            let ry = (l.y + 18 + r * 10) as i64;
+            let ry = (l.y + 18 + l.head + r * 10) as i64;
             if y >= ry - 2 && y < ry + 8 {
                 let item = l.top + r;
                 return (item < s.items.len()).then_some(item);
@@ -329,12 +331,24 @@ impl Menu {
         let label_w = s.items.iter().map(|i| i.label.len()).max().unwrap_or(0);
         let value_w = s.items.iter().map(|i| i.value.len()).max().unwrap_or(0);
         let hint = self.hint.as_deref().filter(|h| !h.is_empty());
+        let counter = (s.items.len() > rows).then(|| format!("{}/{}", s.sel + 1, s.items.len()));
         let inner = (label_w + if value_w > 0 { value_w + 2 } else { 0 })
             .max(s.title.len())
             .max(hint.map_or(0, str::len))
             .max(16);
         let w = (inner * CW + 20).min(f.w - 4);
-        let h = rows * LH + 24 + if hint.is_some() { LH } else { 0 };
+        // Keep the title clear of the scroll counter. When both fit on the
+        // title row the counter stays there; otherwise it gets its own line
+        // under the title, and the title uses the full width of the box.
+        let counter_on_title = counter.as_ref().map_or(true, |c| {
+            (s.title.chars().count() + c.len() + 1) * CW + 16 <= w
+        });
+        let head = if counter.is_some() && !counter_on_title {
+            LH
+        } else {
+            0
+        };
+        let h = rows * LH + 24 + head + if hint.is_some() { LH } else { 0 };
         let (x0, y0) = match (place, above) {
             (Some((x, y)), _) => (x.min(f.w.saturating_sub(w)), y.min(f.h.saturating_sub(h))),
             (None, Some(a)) => ((f.w - w) / 2, a.saturating_sub(h + 2).max(10)),
@@ -347,6 +361,7 @@ impl Menu {
             h,
             top: s.top,
             rows,
+            head,
         });
         if place.is_none() && above.is_none() {
             dim(f);
@@ -359,9 +374,38 @@ impl Menu {
             f.fill_rect(x0, y0, w, h, [24, 20, 36]);
             border(f, x0, y0, w, h, [200, 170, 90]);
         }
-        f.text(x0 + 8, y0 + 5, &s.title, [255, 220, 120]);
+        let title_room = match &counter {
+            Some(c) if counter_on_title => w.saturating_sub(16 + (c.len() + 1) * CW) / CW,
+            _ => w.saturating_sub(16) / CW,
+        };
+        if head > 0 && s.title.chars().count() > title_room {
+            // The extra line under the title can hold the rest of a long
+            // title, with the scroll counter at its right.
+            let lines = crate::play::wrap(&s.title, title_room);
+            let first = lines.first().cloned().unwrap_or_default();
+            f.text(
+                x0 + 8,
+                y0 + 5,
+                &fit_title(&first, title_room),
+                [255, 220, 120],
+            );
+            let rest = lines[1..].join(" ");
+            let rest_room = match &counter {
+                Some(c) => w.saturating_sub(16 + (c.len() + 1) * CW) / CW,
+                None => title_room,
+            };
+            f.text(
+                x0 + 8,
+                y0 + 5 + LH,
+                &fit_title(&rest, rest_room),
+                [255, 220, 120],
+            );
+        } else {
+            let title = fit_title(&s.title, title_room);
+            f.text(x0 + 8, y0 + 5, &title, [255, 220, 120]);
+        }
         for (row, i) in s.items.iter().enumerate().skip(s.top).take(rows) {
-            let y = y0 + 18 + (row - s.top) * LH;
+            let y = y0 + 18 + head + (row - s.top) * LH;
             let selected = row == s.sel;
             if selected {
                 f.fill_rect(x0 + 3, y - 2, w - 6, LH, [70, 55, 100]);
@@ -385,9 +429,17 @@ impl Menu {
             f.fill_rect(x0 + 3, y0 + h - LH - 4, w - 6, 1, [70, 60, 90]);
             f.text(tx, y0 + h - LH - 1, t, [150, 150, 175]);
         }
-        if s.items.len() > rows {
-            let more = format!("{}/{}", s.sel + 1, s.items.len());
-            f.text(x0 + w - 8 - more.len() * CW, y0 + 5, &more, [160, 160, 160]);
+        if let Some(more) = &counter {
+            if counter_on_title {
+                f.text(x0 + w - 8 - more.len() * CW, y0 + 5, more, [160, 160, 160]);
+            } else {
+                f.text(
+                    x0 + w - 8 - more.len() * CW,
+                    y0 + 5 + LH,
+                    more,
+                    [160, 160, 160],
+                );
+            }
         }
         if let Some(i) = s.items.get(s.sel) {
             if !i.help.is_empty() {
@@ -433,6 +485,20 @@ impl Menu {
             }
         }
     }
+}
+
+/// Shortens a menu title that is wider than the room left for it.
+fn fit_title(title: &str, room: usize) -> String {
+    let n = title.chars().count();
+    if n <= room {
+        return title.to_string();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut out: String = title.chars().take(room - 1).collect();
+    out.push('.');
+    out
 }
 
 /// Darkens the whole frame (behind a menu).
@@ -503,5 +569,79 @@ mod tests {
         m.draw(&mut f);
         let mut f = Frame::new(176, 96);
         m.draw(&mut f);
+    }
+
+    fn rows_of(f: &Frame, color: [u8; 3]) -> Vec<usize> {
+        let mut ys = Vec::new();
+        for y in 0..f.h {
+            for x in 0..f.w {
+                let i = (y * f.w + x) * 3;
+                if f.px[i..i + 3] == color {
+                    ys.push(y);
+                    break;
+                }
+            }
+        }
+        ys
+    }
+
+    #[test]
+    fn long_title_does_not_share_the_counter_row() {
+        let mut m = Menu::default();
+        let items = (0..10)
+            .map(|i| Item::new(format!("Item {i}"), Action::Close))
+            .collect();
+        m.push(Page::Pause, "Paused - Eralan, the inn  0:00", items);
+        m.hint = Some("Enter select  Esc back".into());
+        let mut f = Frame::new(176, 96);
+        m.draw(&mut f);
+        let l = m.layout.unwrap();
+        assert_eq!(l.head, 10);
+        let gold = rows_of(&f, [255, 220, 120]);
+        let gray = rows_of(&f, [160, 160, 160]);
+        assert!(!gold.is_empty() && !gray.is_empty());
+        // The counter is gray and sits below every gold title pixel.
+        let xs = |color: [u8; 3], y0: usize, y1: usize| {
+            let mut out = Vec::new();
+            for y in y0..y1.min(f.h) {
+                for x in 0..f.w {
+                    let i = (y * f.w + x) * 3;
+                    if f.px[i..i + 3] == color {
+                        out.push(x);
+                    }
+                }
+            }
+            out
+        };
+        let gold_second = xs([255, 220, 120], l.y + 14, l.y + 24);
+        let gray_second = xs([160, 160, 160], l.y + 14, l.y + 24);
+        assert!(!gold_second.is_empty(), "time missing");
+        assert!(gold_second.iter().max() < gray_second.iter().min());
+        let _ = (gold, gray);
+        // Mouse rows follow the items down past the extra header line.
+        let first = m.row_at((l.x + 20) as i64, (l.y + 18 + l.head) as i64);
+        assert_eq!(first, Some(0));
+    }
+
+    #[test]
+    fn short_title_keeps_the_counter_on_the_title_row() {
+        let mut m = Menu::default();
+        let items = (0..42)
+            .map(|i| Item::new(format!("Item {i}"), Action::Close))
+            .collect();
+        m.push(Page::Settings, "Settings", items);
+        let mut f = Frame::new(176, 96);
+        m.draw(&mut f);
+        assert_eq!(m.layout.unwrap().head, 0);
+        let gold = rows_of(&f, [255, 220, 120]);
+        let gray = rows_of(&f, [160, 160, 160]);
+        assert!(gray.iter().any(|y| gold.contains(y)));
+    }
+
+    #[test]
+    fn fit_title_marks_a_cut() {
+        assert_eq!(fit_title("Settings", 10), "Settings");
+        assert_eq!(fit_title("Paused - Last Hope Inn", 8), "Paused .");
+        assert_eq!(fit_title("abc", 0), "");
     }
 }

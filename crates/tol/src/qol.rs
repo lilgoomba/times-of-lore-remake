@@ -585,14 +585,31 @@ impl Game {
 
     fn journal_items(&self) -> Vec<Item> {
         let mut items = Vec::new();
+        // Same wrap width as the conversation log, so Classic's small
+        // window does not clip a long objective or clue.
+        let width = match self.settings.view {
+            settings::View::Classic => 24,
+            _ => 44,
+        };
+        let push_wrapped = |items: &mut Vec<Item>, text: &str, enabled: bool| {
+            let parts = crate::play::wrap(text, width);
+            if parts.is_empty() {
+                items.push(Item::new(text, Action::Close).enabled(enabled));
+                return;
+            }
+            for (n, part) in parts.into_iter().enumerate() {
+                let line = if n == 0 { part } else { format!("  {part}") };
+                items.push(Item::new(line, Action::Close).enabled(enabled));
+            }
+        };
         items.push(Item::new("Objective", Action::Close).enabled(false));
-        items.push(Item::new(self.objective().text, Action::Close));
+        push_wrapped(&mut items, self.objective().text, true);
         items.push(Item::new("Clues heard", Action::Close).enabled(false));
         if self.journal_clues.is_empty() {
             items.push(Item::new("(none yet)", Action::Close).enabled(false));
         } else {
             for c in &self.journal_clues {
-                items.push(Item::new(c.clone(), Action::Close));
+                push_wrapped(&mut items, c, true);
             }
         }
         items.push(Item::new("Keywords not yet asked", Action::Close).enabled(false));
@@ -600,7 +617,7 @@ impl Game {
             items.push(Item::new("(none)", Action::Close).enabled(false));
         } else {
             for k in &self.people.keywords {
-                items.push(Item::new(k.clone(), Action::Close));
+                push_wrapped(&mut items, k, true);
             }
         }
         let asked: Vec<&String> = self
@@ -611,7 +628,7 @@ impl Game {
         if !asked.is_empty() {
             items.push(Item::new("Keywords already asked", Action::Close).enabled(false));
             for k in asked {
-                items.push(Item::new(k.clone(), Action::Close));
+                push_wrapped(&mut items, k, true);
             }
         }
         items.push(Item::new("Back", Action::Close));
@@ -964,5 +981,35 @@ impl Game {
             }
             None => self.state.say(format!("The way to {} is lost.", t.name)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_journal_lines_wrap_like_the_log() {
+        let Some(path) = std::env::var_os("TOL_AMIGA") else {
+            // The wrap itself is the same helper the log uses.
+            let lines = crate::play::wrap("Speak with the Prior at the Eralan inn (home yet)", 24);
+            assert!(lines.len() > 1);
+            assert!(lines.iter().all(|l| l.chars().count() <= 24));
+            return;
+        };
+        let src = tol_amiga::source::AmigaSource::open(std::path::Path::new(&path)).unwrap();
+        let world = crate::world::Overworld::load(&src).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.view = settings::View::Classic;
+        let mut g = Game::new(world, &crate::Args::default(), settings);
+        g.journal_clues
+            .push("Speak with the Prior at the Eralan inn about the missing Urn".into());
+        let items = g.journal_items();
+        // Continuation lines are indented by two spaces, as in the log.
+        assert!(items.iter().all(|i| i.label.chars().count() <= 26));
+        assert!(items
+            .iter()
+            .all(|i| i.label.trim_start().chars().count() <= 24));
+        assert!(items.iter().any(|i| i.label.starts_with("  ")));
     }
 }

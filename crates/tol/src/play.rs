@@ -29,8 +29,8 @@ pub const DRAINERS: [usize; 2] = [0x34, 0x36];
 /// Walk-over pickup reach (QoL item 10), pixels from the body centre.
 const WALK_OVER: i64 = 10;
 /// How long a line of dialogue stays, per character (ticks), and at least.
-const DIALOGUE_TICKS_PER_CHAR: u32 = 4;
-const DIALOGUE_MIN_TICKS: u32 = 200;
+pub(crate) const DIALOGUE_TICKS_PER_CHAR: u32 = 4;
+pub(crate) const DIALOGUE_MIN_TICKS: u32 = 200;
 /// Brown Potion dash length in tiles (`$9E9A`).
 const DASH_TILES: i64 = 125;
 
