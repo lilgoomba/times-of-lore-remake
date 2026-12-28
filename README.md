@@ -1,6 +1,6 @@
 # times-of-lore-remake
 
-**0.1.0-beta.1: the first beta (`tol`).** An unofficial,
+**0.1.0-beta.2: beta (`tol`).** An unofficial,
 modern-convenience remake of *Times of Lore* built on the **Amiga
 version** (1988): its graphics, world, maps and game data. From the later
 NES version only the **quality-of-life improvements** are taken (see

@@ -155,7 +155,7 @@ Each step is checked against the Amiga original running in an emulator.
 - [x] **Authentic hit star and death timing**: the hit star replaces the creature, with the Amiga frame timings
 - [x] **Authentic death screen**: after "You collapse, dead." the game waits for Load game instead of restarting
 - [x] **Saved NPC schedule positions**: saves keep each person's exact schedule spot; older saves still catch up
-- [x] **Version matches the release tag**: `--version` reports the release version (now `0.1.0-beta.1`)
+- [x] **Version matches the release tag**: `--version` reports the release version (now `0.1.0-beta.2`)
 - [x] **Mouse support**: hover and click the Classic icon bar, menus, lists and the world map
 - [x] **Conversation log**: a scrollable pause-menu log of past dialogue, saved with the game
 - [x] **Portable Windows build**: a Windows x86-64 ZIP built like the
